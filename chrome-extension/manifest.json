@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "Live Interpreter — DE <-> EN Voice Bridge",
+  "version": "0.1.0",
+  "description": "Real-time bidirectional German <-> English interpreter for Microsoft Teams Web and Google Meet with Sie/Du formality, Denglisch glossary, and local DSGVO bridge.",
+  "permissions": [
+    "sidePanel",
+    "tabCapture",
+    "activeTab",
+    "offscreen",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8765/*",
+    "https://teams.microsoft.com/*",
+    "https://teams.live.com/*",
+    "https://meet.google.com/*"
+  ],
+  "action": {
+    "default_title": "Open Live Interpreter HUD"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://teams.microsoft.com/*",
+        "https://teams.live.com/*",
+        "https://meet.google.com/*"
+      ],
+      "js": ["content_webrtc_mic.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+I"
+      },
+      "description": "Toggle Live Interpreter Side Panel"
+    }
+  }
+}

@@ -1,0 +1,532 @@
+"""Core bidirectional DE<->EN live interpretation pipeline."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import math
+import re
+import struct
+import time
+import wave
+from dataclasses import dataclass, field
+from typing import Literal
+from urllib.parse import urlparse
+
+import httpx
+
+from .backchannels import BACKCHANNELS
+from .config import Settings
+from .glossary import GlossaryEntry, GlossaryStore
+from .language_detect import LangCode, LanguageTracker
+from .metrics import InterpreterMetrics
+
+Formality = Literal["sie", "du"]
+SpeakerRole = Literal["client", "user"]
+
+
+@dataclass
+class HalfDuplexGate:
+    """Prevents self-translation feedback loops during outbound TTS or active PTT."""
+
+    cooldown_ms: float = 450.0
+    _suppressed_until_monotonic: float = 0.0
+    _ptt_active: bool = False
+
+    def set_ptt(self, active: bool) -> None:
+        self._ptt_active = active
+        if not active:
+            self.arm_cooldown()
+
+    def arm_cooldown(self, extra_ms: float = 0.0) -> None:
+        now = time.monotonic() * 1000.0
+        target = now + self.cooldown_ms + max(0.0, extra_ms)
+        if target > self._suppressed_until_monotonic:
+            self._suppressed_until_monotonic = target
+
+    def should_suppress(self, speaker: SpeakerRole, is_echo_flagged: bool = False) -> tuple[bool, str | None]:
+        if is_echo_flagged:
+            return True, "flagged_echo"
+        if speaker == "client":
+            if self._ptt_active:
+                return True, "ptt_active"
+            now = time.monotonic() * 1000.0
+            if now < self._suppressed_until_monotonic:
+                return True, "outbound_tts_cooldown"
+        return False, None
+
+
+@dataclass(frozen=True)
+class InterpretationTurn:
+    turn_id: str
+    speaker: SpeakerRole
+    source_lang: LangCode
+    target_lang: LangCode
+    source_text: str
+    translated_text: str
+    formality: Formality
+    detection_confidence: float
+    is_mixed_denglisch: bool
+    provider: str
+    latency_ms: float
+    glossary_applied: list[dict[str, str]]
+    suppressed: bool = False
+    suppression_reason: str | None = None
+    tts_wav_b64: str | None = None
+    timestamp_epoch: float = field(default_factory=time.time)
+
+
+def synthesize_confirmation_wav_b64(target_lang: LangCode, duration_ms: int = 160) -> str:
+    """Generate a subtle clean PCM WAV tone cue for headless audio bridge testing."""
+    sample_rate = 16000
+    n_samples = int(sample_rate * (duration_ms / 1000.0))
+    freq = 523.25 if target_lang == "en" else 440.0
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        frames = bytearray()
+        for i in range(n_samples):
+            env = math.sin(math.pi * i / max(1, n_samples - 1))
+            val = int(4200 * env * math.sin(2.0 * math.pi * freq * i / sample_rate))
+            frames.extend(struct.pack("<h", val))
+        wf.writeframes(bytes(frames))
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+# High-signal business German <-> English patterns for offline/zero-key functionality & deterministic fallback.
+_PHRASE_DE_TO_EN: list[tuple[str, str]] = [
+    (r"können wir das ticket heute noch im sprint deployen", "Can we still deploy this ticket in today's sprint"),
+    (r"wir brauchen (?:noch )?die freigabe vom fachbereich", "We still need approval from the business department"),
+    (r"wann ist die abnahme geplant", "When is the client sign-off scheduled"),
+    (r"könnten sie das bitte kurz wiederholen", "Could you please repeat that briefly"),
+    (r"alles klar,?(?: ich habe das)? verstanden", "Got it, understood"),
+    (r"einen kurzen moment bitte", "One moment please"),
+    (r"ich habe (?:eine |noch eine )?kurze rückfrage", "I have a quick follow-up question"),
+    (r"wir müssen noch rücksprache halten", "We still need to align on this"),
+    (r"gibt es eine störung im produktivsystem", "Is there an incident in the production system"),
+    (r"das deployment läuft gerade", "The deployment is currently running"),
+    (r"bitte schicken sie mir", "Please send me"),
+    (r"bitte schick mir", "Please send me"),
+    (r"danke für das update", "Thanks for the update"),
+    (r"vielen dank", "Thank you very much"),
+    (r"guten morgen zusammen", "Good morning everyone"),
+]
+
+_PHRASE_EN_TO_DE_SIE: list[tuple[str, str]] = [
+    (r"can we deploy this ticket today", "Können wir dieses Ticket heute noch deployen"),
+    (r"we need approval from the business department", "Wir benötigen noch die Freigabe vom Fachbereich"),
+    (r"when is the client sign-off", "Wann ist die Abnahme geplant"),
+    (r"could you please repeat that", "Könnten Sie das bitte kurz wiederholen"),
+    (r"i will check this and get back to you", "Ich prüfe das und melde mich bei Ihnen zurück"),
+    (r"got it, understood", "Alles klar, ich habe das verstanden"),
+    (r"thank you very much", "Vielen Dank"),
+    (r"let me share my screen", "Ich teile kurz meinen Bildschirm mit Ihnen"),
+    (r"i have a quick follow-up question", "Dazu habe ich eine kurze Rückfrage"),
+    (r"sounds good, i will handle it", "Das klingt gut, ich kümmere mich darum"),
+]
+
+_PHRASE_EN_TO_DE_DU: list[tuple[str, str]] = [
+    (r"could you please repeat that", "Kannst du das bitte kurz wiederholen"),
+    (r"i will check this and get back to you", "Ich schau mir das an und geb dir Bescheid"),
+    (r"let me share my screen", "Ich teil kurz meinen Bildschirm mit dir"),
+    (r"got it, understood", "Alles klar, hab ich verstanden"),
+    (r"sounds good, i will handle it", "Klingt gut, ich kümmere mich drum"),
+]
+
+_WORD_DE_TO_EN: dict[str, str] = {
+    "können": "can",
+    "kann": "can",
+    "wir": "we",
+    "sie": "you",
+    "ich": "I",
+    "du": "you",
+    "heute": "today",
+    "morgen": "tomorrow",
+    "jetzt": "now",
+    "bitte": "please",
+    "noch": "still",
+    "kurz": "briefly",
+    "das": "the",
+    "die": "the",
+    "der": "the",
+    "ein": "a",
+    "eine": "a",
+    "und": "and",
+    "oder": "or",
+    "aber": "but",
+    "nicht": "not",
+    "mit": "with",
+    "für": "for",
+    "im": "in the",
+    "auf": "on",
+    "vom": "from the",
+    "brauchen": "need",
+    "haben": "have",
+    "ist": "is",
+    "sind": "are",
+    "wann": "when",
+    "warum": "why",
+    "wie": "how",
+    "wo": "where",
+    "deployen": "deploy",
+    "prüfen": "check",
+    "bauen": "build",
+    "planen": "plan",
+    "testen": "test",
+    "wichtig": "important",
+    "fertig": "ready",
+    "problem": "issue",
+    "lösung": "solution",
+    "termin": "meeting",
+    "freitag": "Friday",
+    "montag": "Monday",
+}
+
+_WORD_EN_TO_DE: dict[str, str] = {
+    "can": "können",
+    "we": "wir",
+    "you": "Sie",
+    "i": "ich",
+    "today": "heute",
+    "tomorrow": "morgen",
+    "now": "jetzt",
+    "please": "bitte",
+    "still": "noch",
+    "briefly": "kurz",
+    "the": "das",
+    "a": "ein",
+    "and": "und",
+    "or": "oder",
+    "but": "aber",
+    "not": "nicht",
+    "with": "mit",
+    "for": "für",
+    "need": "benötigen",
+    "have": "haben",
+    "is": "ist",
+    "are": "sind",
+    "when": "wann",
+    "why": "warum",
+    "how": "wie",
+    "where": "wo",
+    "deploy": "deployen",
+    "check": "prüfen",
+    "build": "bauen",
+    "plan": "planen",
+    "test": "testen",
+    "important": "wichtig",
+    "ready": "fertig",
+    "issue": "Problem",
+    "solution": "Lösung",
+    "meeting": "Termin",
+    "friday": "Freitag",
+    "monday": "Montag",
+}
+
+
+class OfflineRuleTranslator:
+    """Fast zero-dependency glossary + corporate phrase translator usable fully offline."""
+
+    def translate(
+        self,
+        text: str,
+        source_lang: LangCode,
+        target_lang: LangCode,
+        formality: Formality,
+        glossary_matches: list[GlossaryEntry],
+    ) -> str:
+        if source_lang == target_lang:
+            return text.strip()
+
+        clean = text.strip()
+        low = re.sub(r"[?!.]+$", "", clean).strip().lower()
+        punct = "?" if clean.endswith("?") else "."
+
+        if source_lang == "de" and target_lang == "en":
+            for pattern, repl in _PHRASE_DE_TO_EN:
+                if re.fullmatch(pattern, low):
+                    return f"{repl}{punct}"
+            return self._token_translate(clean, source_lang, target_lang, formality, glossary_matches)
+
+        # English -> German (respect Sie/Du register)
+        phrase_bank = _PHRASE_EN_TO_DE_DU if formality == "du" else _PHRASE_EN_TO_DE_SIE
+        for pattern, repl in phrase_bank + _PHRASE_EN_TO_DE_SIE:
+            if re.fullmatch(pattern, low):
+                return f"{repl}{punct}"
+        return self._token_translate(clean, source_lang, target_lang, formality, glossary_matches)
+
+    def _token_translate(
+        self,
+        text: str,
+        source_lang: LangCode,
+        target_lang: LangCode,
+        formality: Formality,
+        glossary_matches: list[GlossaryEntry],
+    ) -> str:
+        result = text
+        # Apply corporate glossary replacements first
+        for entry in sorted(glossary_matches, key=lambda e: len(e.de if source_lang == "de" else e.en), reverse=True):
+            src = entry.de if source_lang == "de" else entry.en
+            dst = entry.en if source_lang == "de" else entry.de
+            if not entry.keep_exact:
+                result = re.sub(rf"(?i)(?<!\w){re.escape(src)}(?!\w)", dst, result)
+
+        lexicon = dict(_WORD_DE_TO_EN if source_lang == "de" else _WORD_EN_TO_DE)
+        if source_lang == "en" and formality == "du":
+            lexicon["you"] = "du"
+            lexicon["please"] = "bitte"
+
+        def repl_word(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            mapped = lexicon.get(tok.lower())
+            if not mapped:
+                return tok
+            return mapped.capitalize() if tok[0].isupper() and mapped[0].islower() else mapped
+
+        result = re.sub(r"\b[A-Za-zÄÖÜäöüß]+\b", repl_word, result)
+        return result[0].upper() + result[1:] if result else result
+
+
+class OpenAICompatTranslator:
+    """Optional EU/cloud OpenAI-compatible LLM translator with strict HTTPS validation & fallback."""
+
+    def __init__(self, api_base: str, api_key: str, model: str, fallback: OfflineRuleTranslator) -> None:
+        parsed = urlparse(api_base)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError("LLM API base must use HTTPS with a valid hostname.")
+        self.endpoint = f"{api_base.rstrip('/')}/chat/completions"
+        self.api_key = api_key
+        self.model = model
+        self.fallback = fallback
+
+    async def translate(
+        self,
+        text: str,
+        source_lang: LangCode,
+        target_lang: LangCode,
+        formality: Formality,
+        glossary_matches: list[GlossaryEntry],
+    ) -> tuple[str, str]:
+        if source_lang == target_lang:
+            return text.strip(), "passthrough"
+
+        glossary_hint = ", ".join(
+            f"{m.de} => {m.en}" if source_lang == "de" else f"{m.en} => {m.de}" for m in glossary_matches
+        )
+        form_instruction = (
+            "Use polite German Sie-form (Sie/Ihnen)."
+            if target_lang == "de" and formality == "sie"
+            else "Use natural informal German Du-form (du/dir)."
+            if target_lang == "de"
+            else "Use clear, concise international business English."
+        )
+        sys_prompt = (
+            f"You are a live meeting voice interpreter ({source_lang.upper()} -> {target_lang.upper()}). "
+            f"{form_instruction} Output ONLY the spoken translation—no quotes, no explanations. "
+            + (f"Respect glossary mappings: {glossary_hint}." if glossary_hint else "")
+        )
+        payload = {
+            "model": self.model,
+            "temperature": 0.1,
+            "max_tokens": 180,
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": text},
+            ],
+        }
+        try:
+            async with httpx.AsyncClient(timeout=4.5) as client:
+                resp = await client.post(
+                    self.endpoint,
+                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                    json=payload,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                content = data["choices"][0]["message"]["content"].strip()
+                if content:
+                    return content, f"llm:{self.model}"
+        except (httpx.HTTPError, KeyError, IndexError, json.JSONDecodeError):
+            pass
+
+        return (
+            self.fallback.translate(text, source_lang, target_lang, formality, glossary_matches),
+            "offline-fallback",
+        )
+
+
+class LiveInterpreterEngine:
+    """Stateful bidirectional interpreter orchestrator per session."""
+
+    def __init__(self, settings: Settings | None = None, metrics: InterpreterMetrics | None = None) -> None:
+        self.settings = settings or Settings()
+        self.metrics = metrics or InterpreterMetrics()
+        self.glossary = GlossaryStore()
+        self.tracker = LanguageTracker()
+        self.gate = HalfDuplexGate()
+        self.offline_translator = OfflineRuleTranslator()
+        self.cloud_translator: OpenAICompatTranslator | None = None
+        if self.settings.cloud_translation_enabled:
+            self.cloud_translator = OpenAICompatTranslator(
+                api_base=self.settings.llm_api_base,
+                api_key=self.settings.llm_api_key,
+                model=self.settings.llm_model,
+                fallback=self.offline_translator,
+            )
+        self._turn_seq = 0
+        self.transcript: list[InterpretationTurn] = []
+
+    async def interpret_text(
+        self,
+        text: str,
+        speaker: SpeakerRole = "client",
+        formality: Formality | None = None,
+        explicit_source_lang: LangCode | None = None,
+        is_echo_flagged: bool = False,
+        include_audio_cue: bool = False,
+    ) -> InterpretationTurn:
+        t0 = time.perf_counter()
+        self._turn_seq += 1
+        turn_id = f"turn-{self._turn_seq}"
+        active_formality: Formality = formality or self.settings.interpreter_formality
+
+        suppressed, reason = self.gate.should_suppress(speaker=speaker, is_echo_flagged=is_echo_flagged)
+        if suppressed:
+            self.metrics.echo_suppressed_total.labels(reason=reason or "unknown").inc()
+            return InterpretationTurn(
+                turn_id=turn_id,
+                speaker=speaker,
+                source_lang="de" if speaker == "client" else "en",
+                target_lang="en" if speaker == "client" else "de",
+                source_text=text,
+                translated_text="",
+                formality=active_formality,
+                detection_confidence=0.0,
+                is_mixed_denglisch=False,
+                provider="echo-gate",
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                glossary_applied=[],
+                suppressed=True,
+                suppression_reason=reason,
+            )
+
+        # Client voice auto-detects DE vs EN; user Push-to-Talk defaults to EN -> DE unless German is explicitly passed
+        hint: LangCode | None = explicit_source_lang
+        if hint is None and speaker == "user":
+            detected = self.tracker.classify_turn(text, explicit_hint=None)
+            source_lang: LangCode = detected.language
+            conf = detected.confidence
+            mixed = detected.is_mixed_denglisch
+        else:
+            detected = self.tracker.classify_turn(text, explicit_hint=hint)
+            source_lang = detected.language
+            conf = detected.confidence
+            mixed = detected.is_mixed_denglisch
+
+        target_lang: LangCode = "en" if source_lang == "de" else "de"
+        matches = self.glossary.find_matches(text, source_lang)
+        if matches:
+            self.metrics.glossary_hits_total.inc(len(matches))
+
+        if self.cloud_translator is not None:
+            translated, provider = await self.cloud_translator.translate(
+                text, source_lang, target_lang, active_formality, matches
+            )
+        else:
+            translated = self.offline_translator.translate(text, source_lang, target_lang, active_formality, matches)
+            provider = "offline-glossary"
+
+        # Arm cooldown whenever outbound German speech is generated so client echo
+        # does not re-trigger immediately.
+        if target_lang == "de":
+            self.gate.arm_cooldown()
+
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        self.metrics.turns_total.labels(
+            direction=f"{source_lang}->{target_lang}",
+            provider=provider,
+            formality=active_formality,
+        ).inc()
+        self.metrics.turn_latency_ms.observe(latency_ms)
+
+        audio_b64 = synthesize_confirmation_wav_b64(target_lang) if include_audio_cue else None
+        glossary_applied = [{"de": m.de, "en": m.en, "category": m.category} for m in matches]
+
+        turn = InterpretationTurn(
+            turn_id=turn_id,
+            speaker=speaker,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            source_text=text,
+            translated_text=translated,
+            formality=active_formality,
+            detection_confidence=conf,
+            is_mixed_denglisch=mixed,
+            provider=provider,
+            latency_ms=latency_ms,
+            glossary_applied=glossary_applied,
+            tts_wav_b64=audio_b64,
+        )
+        self.transcript.append(turn)
+        return turn
+
+    def trigger_backchannel(self, phrase_id: str, formality: Formality | None = None) -> InterpretationTurn | None:
+        active_formality: Formality = formality or self.settings.interpreter_formality
+        for phrase in BACKCHANNELS:
+            if phrase.id == phrase_id:
+                self._turn_seq += 1
+                de_text = phrase.de_du if active_formality == "du" else phrase.de_sie
+                self.gate.arm_cooldown()
+                self.metrics.turns_total.labels(
+                    direction="en->de",
+                    provider="backchannel-cache",
+                    formality=active_formality,
+                ).inc()
+                turn = InterpretationTurn(
+                    turn_id=f"turn-{self._turn_seq}",
+                    speaker="user",
+                    source_lang="en",
+                    target_lang="de",
+                    source_text=phrase.label_en,
+                    translated_text=de_text,
+                    formality=active_formality,
+                    detection_confidence=1.0,
+                    is_mixed_denglisch=False,
+                    provider="backchannel-cache",
+                    latency_ms=0.5,
+                    glossary_applied=[],
+                    tts_wav_b64=synthesize_confirmation_wav_b64("de", duration_ms=110),
+                )
+                self.transcript.append(turn)
+                return turn
+        return None
+
+    def summarize_session(self) -> dict[str, object]:
+        active_turns = [t for t in self.transcript if not t.suppressed]
+        de_turns = [t for t in active_turns if t.source_lang == "de"]
+        en_turns = [t for t in active_turns if t.source_lang == "en"]
+        terms = sorted({g["de"] for t in active_turns for g in t.glossary_applied})
+        avg_latency = round(sum(t.latency_ms for t in active_turns) / len(active_turns), 2) if active_turns else 0.0
+        lines = [
+            "# Live Interpreter Meeting Recap (DE <-> EN)",
+            f"- Turns processed: {len(active_turns)} ({len(de_turns)} DE->EN, {len(en_turns)} EN->DE)",
+            f"- Average engine latency: {avg_latency} ms",
+            f"- Corporate terms surfaced: {', '.join(terms) if terms else 'None'}",
+            "",
+            "## Bilingual Transcript",
+        ]
+        for t in active_turns:
+            who = "Client" if t.speaker == "client" else "You"
+            pair = f"{t.source_lang.upper()}->{t.target_lang.upper()}"
+            lines.append(f"- **{who} [{pair}]**: {t.source_text} -> _{t.translated_text}_")
+        return {
+            "turn_count": len(active_turns),
+            "de_to_en_count": len(de_turns),
+            "en_to_de_count": len(en_turns),
+            "avg_latency_ms": avg_latency,
+            "glossary_terms": terms,
+            "markdown": "\n".join(lines),
+        }

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Live Interpreter HUD</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <header class="hdr">
+      <div class="title-row">
+        <span class="badge-live" id="ws-dot"></span>
+        <h1>Live Interpreter</h1>
+        <span class="chip">DE ↔ EN</span>
+      </div>
+      <div class="sub" id="ws-status">Connecting to 127.0.0.1:8765…</div>
+    </header>
+
+    <section class="controls">
+      <div class="row">
+        <button id="btn-tab-capture" class="btn btn-primary" type="button">Capture Meeting Tab</button>
+        <button id="btn-shim-toggle" class="btn btn-secondary" type="button" aria-pressed="false">
+          WebRTC Mic: Off
+        </button>
+      </div>
+
+      <div class="row between">
+        <div class="seg" role="group" aria-label="German formality register">
+          <button id="btn-sie" class="seg-btn active" type="button">Sie (Client)</button>
+          <button id="btn-du" class="seg-btn" type="button">Du (Team)</button>
+        </div>
+        <label class="voice-toggle">
+          <input id="chk-speak" type="checkbox" checked />
+          <span>Voice Out</span>
+        </label>
+      </div>
+
+      <div class="meter-row">
+        <span>Tab Audio</span>
+        <div class="meter-track"><div id="tab-meter-fill" class="meter-fill"></div></div>
+      </div>
+    </section>
+
+    <section class="backchannels">
+      <div class="sec-label">Instant German Backchannels (~50ms)</div>
+      <div class="bc-grid" id="bc-grid"></div>
+    </section>
+
+    <section class="feed" id="feed" aria-live="polite"></section>
+
+    <footer class="composer">
+      <button id="btn-ptt" class="btn btn-ptt" type="button">
+        Hold to Speak English → Client Hears German
+      </button>
+      <form id="text-form" class="form-row">
+        <select id="speaker-select" aria-label="Speaker">
+          <option value="client">Client (DE)</option>
+          <option value="user" selected>You (EN)</option>
+        </select>
+        <input id="text-input" type="text" placeholder="Type English reply or test DE text…" />
+        <button class="btn btn-send" type="submit">Send</button>
+      </form>
+    </footer>
+
+    <script src="sidepanel.js"></script>
+  </body>
+</html>
