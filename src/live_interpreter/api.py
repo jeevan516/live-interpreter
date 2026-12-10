@@ -138,10 +138,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def meeting_summary() -> dict[str, object]:
         return engine.summarize_session()
 
+    @app.get("/api/analytics")
+    def analytics() -> dict[str, object]:
+        return engine.get_analytics()
+
     @app.post("/api/session/reset")
     def reset_session() -> dict[str, object]:
         count = len(engine.transcript)
         engine.transcript.clear()
+        engine.suppressed_count = 0
         return {"cleared_turns": count}
 
     @app.websocket("/ws/interpret")

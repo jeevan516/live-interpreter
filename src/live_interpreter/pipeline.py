@@ -377,6 +377,7 @@ class LiveInterpreterEngine:
                 fallback=self.offline_translator,
             )
         self._turn_seq = 0
+        self.suppressed_count = 0
         self.transcript: list[InterpretationTurn] = []
 
     async def interpret_text(
@@ -395,6 +396,7 @@ class LiveInterpreterEngine:
 
         suppressed, reason = self.gate.should_suppress(speaker=speaker, is_echo_flagged=is_echo_flagged)
         if suppressed:
+            self.suppressed_count += 1
             self.metrics.echo_suppressed_total.labels(reason=reason or "unknown").inc()
             return InterpretationTurn(
                 turn_id=turn_id,
@@ -529,4 +531,49 @@ class LiveInterpreterEngine:
             "avg_latency_ms": avg_latency,
             "glossary_terms": terms,
             "markdown": "\n".join(lines),
+        }
+
+    def get_analytics(self) -> dict[str, object]:
+        active_turns = [t for t in self.transcript if not t.suppressed]
+        de_count = sum(1 for t in active_turns if t.source_lang == "de")
+        en_count = sum(1 for t in active_turns if t.source_lang == "en" and t.provider != "backchannel-cache")
+        bc_count = sum(1 for t in active_turns if t.provider == "backchannel-cache")
+        denglisch_count = sum(1 for t in active_turns if t.is_mixed_denglisch)
+        latencies = sorted(t.latency_ms for t in active_turns)
+        avg_ms = round(sum(latencies) / len(latencies), 2) if latencies else 0.0
+        p95_idx = min(len(latencies) - 1, int(0.95 * len(latencies))) if latencies else 0
+        p95_ms = round(latencies[p95_idx], 2) if latencies else 0.0
+
+        term_counts: dict[str, int] = {}
+        for t in active_turns:
+            for g in t.glossary_applied:
+                term_counts[g["de"]] = term_counts.get(g["de"], 0) + 1
+
+        top_terms = [
+            {"term": term, "count": count}
+            for term, count in sorted(term_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+        ]
+
+        return {
+            "turn_count": len(active_turns),
+            "de_to_en_count": de_count,
+            "en_to_de_count": en_count,
+            "backchannel_count": bc_count,
+            "denglisch_count": denglisch_count,
+            "suppressed_count": self.suppressed_count,
+            "glossary_hit_count": sum(term_counts.values()),
+            "avg_latency_ms": avg_ms,
+            "p95_latency_ms": p95_ms,
+            "top_terms": top_terms,
+            "latency_history": [
+                {
+                    "turn_id": t.turn_id,
+                    "direction": f"{t.source_lang.upper()}->{t.target_lang.upper()}",
+                    "latency_ms": t.latency_ms,
+                    "glossary_hits": len(t.glossary_applied),
+                    "is_mixed_denglisch": t.is_mixed_denglisch,
+                    "provider": t.provider,
+                }
+                for t in active_turns[-24:]
+            ],
         }

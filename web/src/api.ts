@@ -1,6 +1,7 @@
 export type Formality = 'sie' | 'du';
 export type SpeakerRole = 'client' | 'user';
 export type LangCode = 'de' | 'en';
+export type PrivacyMode = 'local-only' | 'eu-cloud';
 
 export interface GlossaryHit {
   de: string;
@@ -51,12 +52,33 @@ export interface AudioDiagnostics {
   setup_steps: string[];
 }
 
+export interface SessionAnalytics {
+  turn_count: number;
+  de_to_en_count: number;
+  en_to_de_count: number;
+  backchannel_count: number;
+  denglisch_count: number;
+  suppressed_count: number;
+  glossary_hit_count: number;
+  avg_latency_ms: number;
+  p95_latency_ms: number;
+  top_terms: { term: string; count: number }[];
+  latency_history: {
+    turn_id: string;
+    direction: string;
+    latency_ms: number;
+    glossary_hits: number;
+    is_mixed_denglisch: boolean;
+    provider: string;
+  }[];
+}
+
 export async function fetchHealth() {
   const res = await fetch('/health');
   if (!res.ok) throw new Error('Bridge offline');
   return res.json() as Promise<{
     status: string;
-    privacy_mode: 'local-only' | 'eu-cloud';
+    privacy_mode: PrivacyMode;
     default_formality: Formality;
     glossary_count: number;
   }>;
@@ -82,10 +104,17 @@ export async function fetchBackchannels(): Promise<BackchannelPhrase[]> {
   return data.phrases;
 }
 
+export async function fetchAnalytics(): Promise<SessionAnalytics> {
+  const res = await fetch('/api/analytics');
+  if (!res.ok) throw new Error('Failed to fetch analytics');
+  return res.json();
+}
+
 export async function interpretText(params: {
   text: string;
   speaker: SpeakerRole;
   formality: Formality;
+  is_echo_flagged?: boolean;
 }): Promise<InterpretationTurn> {
   const res = await fetch('/api/interpret/text', {
     method: 'POST',
@@ -117,8 +146,28 @@ export async function upsertGlossary(de: string, en: string): Promise<GlossaryEn
   return data.entry;
 }
 
+export async function deleteGlossary(term: string): Promise<void> {
+  const res = await fetch(`/api/glossary/${encodeURIComponent(term)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Glossary delete failed');
+}
+
+export async function setPrivacySetting(privacy_mode: PrivacyMode): Promise<PrivacyMode> {
+  const res = await fetch('/api/settings/privacy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ privacy_mode }),
+  });
+  if (!res.ok) throw new Error('Privacy switch failed');
+  const data = await res.json();
+  return data.privacy_mode;
+}
+
 export async function fetchSummary(): Promise<{ markdown: string }> {
   const res = await fetch('/api/meeting/summary', { method: 'POST' });
   if (!res.ok) throw new Error('Summary failed');
   return res.json();
+}
+
+export async function resetBackendSession(): Promise<void> {
+  await fetch('/api/session/reset', { method: 'POST' });
 }

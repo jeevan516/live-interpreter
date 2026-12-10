@@ -1,31 +1,38 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Activity, BarChart3, Languages, LayoutGrid, ShieldCheck } from 'lucide-react';
 import {
-  Activity,
-  BookOpen,
-  FileText,
-  Headphones,
-  Languages,
-  Mic,
-  Play,
-  ShieldCheck,
-  Volume2,
-} from 'lucide-react';
-import {
+  deleteGlossary,
+  fetchAnalytics,
   fetchBackchannels,
   fetchDevices,
   fetchGlossary,
   fetchHealth,
   fetchSummary,
   interpretText,
+  resetBackendSession,
   sendBackchannel,
+  setPrivacySetting,
   upsertGlossary,
   type AudioDiagnostics,
   type BackchannelPhrase,
   type Formality,
   type GlossaryEntry,
   type InterpretationTurn,
+  type PrivacyMode,
+  type SessionAnalytics,
   type SpeakerRole,
 } from './api';
+import { DashboardView } from './components/DashboardView';
+import { LandingPage } from './components/LandingPage';
+import {
+  computeLocalAnalytics,
+  DEFAULT_LOCAL_BACKCHANNELS,
+  DEFAULT_LOCAL_GLOSSARY,
+  OFFLINE_DEVICES_FALLBACK,
+  simulateLocalInterpretation,
+} from './localFallback';
+
+type ViewMode = 'landing' | 'dashboard';
 
 const DEMO_SCRIPT: { text: string; speaker: SpeakerRole }[] = [
   { text: 'Guten Morgen zusammen', speaker: 'client' },
@@ -36,20 +43,27 @@ const DEMO_SCRIPT: { text: string; speaker: SpeakerRole }[] = [
 ];
 
 export default function App() {
+  const [view, setView] = useState<ViewMode>('landing');
   const [online, setOnline] = useState(false);
-  const [privacyMode, setPrivacyMode] = useState<'local-only' | 'eu-cloud'>('local-only');
+  const [privacyMode, setPrivacyMode] = useState<PrivacyMode>('local-only');
   const [formality, setFormality] = useState<Formality>('sie');
-  const [speakVoice, setSpeakVoice] = useState(true);
-  const [speaker, setSpeaker] = useState<SpeakerRole>('client');
-  const [inputText, setInputText] = useState('');
   const [turns, setTurns] = useState<InterpretationTurn[]>([]);
-  const [glossary, setGlossary] = useState<GlossaryEntry[]>([]);
-  const [newDe, setNewDe] = useState('');
-  const [newEn, setNewEn] = useState('');
-  const [backchannels, setBackchannels] = useState<BackchannelPhrase[]>([]);
-  const [devices, setDevices] = useState<AudioDiagnostics | null>(null);
-  const [summaryMd, setSummaryMd] = useState<string>('');
+  const [suppressedLocal, setSuppressedLocal] = useState(0);
+  const [backendAnalytics, setBackendAnalytics] = useState<SessionAnalytics | null>(null);
+  const [glossary, setGlossary] = useState<GlossaryEntry[]>(DEFAULT_LOCAL_GLOSSARY);
+  const [backchannels, setBackchannels] = useState<BackchannelPhrase[]>(DEFAULT_LOCAL_BACKCHANNELS);
+  const [devices, setDevices] = useState<AudioDiagnostics>(OFFLINE_DEVICES_FALLBACK);
+  const [summaryMd, setSummaryMd] = useState('');
   const [simulating, setSimulating] = useState(false);
+
+  const refreshAnalytics = async () => {
+    if (!online) return;
+    try {
+      setBackendAnalytics(await fetchAnalytics());
+    } catch {
+      // Keep local metrics synced on network hiccup
+    }
+  };
 
   useEffect(() => {
     void (async () => {
@@ -58,10 +72,16 @@ export default function App() {
         setOnline(h.status === 'ok');
         setPrivacyMode(h.privacy_mode);
         setFormality(h.default_formality);
-        const [gl, bc, dev] = await Promise.all([fetchGlossary(), fetchBackchannels(), fetchDevices()]);
+        const [gl, bc, dev, an] = await Promise.all([
+          fetchGlossary(),
+          fetchBackchannels(),
+          fetchDevices(),
+          fetchAnalytics(),
+        ]);
         setGlossary(gl);
         setBackchannels(bc);
         setDevices(dev);
+        setBackendAnalytics(an);
       } catch {
         setOnline(false);
       }
@@ -69,282 +89,239 @@ export default function App() {
   }, []);
 
   const speakUtterance = (text: string, lang: 'de' | 'en') => {
-    if (!speakVoice || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const u = new SpeechSynthesisUtterance(text);
     u.lang = lang === 'de' ? 'de-DE' : 'en-US';
+    u.rate = 1.04;
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(u);
   };
 
-  const handleTurn = async (text: string, who: SpeakerRole) => {
-    if (!text.trim()) return;
-    const turn = await interpretText({ text: text.trim(), speaker: who, formality });
-    if (!turn.suppressed) {
-      setTurns((prev) => [...prev, turn]);
-      speakUtterance(turn.translated_text, turn.target_lang);
+  const runTurn = async (text: string, speaker: SpeakerRole, echoFlagged = false): Promise<InterpretationTurn> => {
+    let turn: InterpretationTurn;
+    if (online) {
+      try {
+        turn = await interpretText({ text, speaker, formality, is_echo_flagged: echoFlagged });
+        await refreshAnalytics();
+      } catch {
+        turn = simulateLocalInterpretation({ text, speaker, formality, glossary, seq: turns.length + 1 });
+      }
+    } else if (echoFlagged) {
+      turn = {
+        turn_id: `echo-${turns.length + 1}`,
+        speaker,
+        source_lang: 'de',
+        target_lang: 'en',
+        source_text: text,
+        translated_text: '',
+        formality,
+        detection_confidence: 0,
+        is_mixed_denglisch: false,
+        provider: 'echo-gate',
+        latency_ms: 0.4,
+        glossary_applied: [],
+        suppressed: true,
+        suppression_reason: 'flagged_echo',
+        tts_wav_b64: null,
+      };
+      setSuppressedLocal((c) => c + 1);
+    } else {
+      turn = simulateLocalInterpretation({ text, speaker, formality, glossary, seq: turns.length + 1 });
     }
+    setTurns((prev) => [...prev, turn]);
+    return turn;
   };
 
   const handleBackchannel = async (phraseId: string) => {
-    const turn = await sendBackchannel(phraseId, formality);
-    setTurns((prev) => [...prev, turn]);
-    speakUtterance(turn.translated_text, turn.target_lang);
+    const phrase = backchannels.find((b) => b.id === phraseId);
+    if (!phrase) return;
+    if (online) {
+      try {
+        const turn = await sendBackchannel(phraseId, formality);
+        setTurns((prev) => [...prev, turn]);
+        await refreshAnalytics();
+        return;
+      } catch {
+        // Fallback to local turn below
+      }
+    }
+    const localTurn: InterpretationTurn = {
+      turn_id: `bc-${turns.length + 1}`,
+      speaker: 'user',
+      source_lang: 'en',
+      target_lang: 'de',
+      source_text: phrase.label_en,
+      translated_text: formality === 'du' ? phrase.de_du : phrase.de_sie,
+      formality,
+      detection_confidence: 1,
+      is_mixed_denglisch: false,
+      provider: 'backchannel-cache',
+      latency_ms: 0.5,
+      glossary_applied: [],
+      suppressed: false,
+      suppression_reason: null,
+      tts_wav_b64: null,
+    };
+    setTurns((prev) => [...prev, localTurn]);
   };
 
-  const handleAddGlossary = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newDe.trim() || !newEn.trim()) return;
-    await upsertGlossary(newDe.trim(), newEn.trim());
-    setNewDe('');
-    setNewEn('');
-    setGlossary(await fetchGlossary());
-  };
-
-  const runDemoCall = async () => {
+  const handleSimulateCall = async () => {
     setSimulating(true);
     try {
       for (const line of DEMO_SCRIPT) {
-        const turn = await interpretText({ text: line.text, speaker: line.speaker, formality });
-        setTurns((prev) => [...prev, turn]);
+        await runTurn(line.text, line.speaker);
       }
-      const sum = await fetchSummary();
-      setSummaryMd(sum.markdown);
+      await handleExportSummary();
     } finally {
       setSimulating(false);
     }
   };
+
+  const handleExportSummary = async () => {
+    if (online) {
+      try {
+        const s = await fetchSummary();
+        setSummaryMd(s.markdown);
+        return;
+      } catch {
+        // Fall through to local summary
+      }
+    }
+    const active = turns.filter((t) => !t.suppressed);
+    const lines = [
+      '# Live Interpreter Meeting Recap (DE <-> EN)',
+      `- Turns processed: ${active.length}`,
+      '',
+      ...active.map(
+        (t) =>
+          `- **${t.speaker === 'client' ? 'Client' : 'You'} [${t.source_lang.toUpperCase()}->${t.target_lang.toUpperCase()}]**: ${t.source_text} -> _${t.translated_text}_`,
+      ),
+    ];
+    setSummaryMd(lines.join('\n'));
+  };
+
+  const handleAddGlossary = async (de: string, en: string) => {
+    if (online) {
+      await upsertGlossary(de, en);
+      setGlossary(await fetchGlossary());
+    } else {
+      setGlossary((prev) => [...prev.filter((x) => x.de.toLowerCase() !== de.toLowerCase()), { de, en, category: 'custom', keep_exact: false }]);
+    }
+  };
+
+  const handleDeleteGlossary = async (de: string) => {
+    if (online) {
+      await deleteGlossary(de);
+      setGlossary(await fetchGlossary());
+    } else {
+      setGlossary((prev) => prev.filter((x) => x.de.toLowerCase() !== de.toLowerCase()));
+    }
+  };
+
+  const handleTogglePrivacy = async (mode: PrivacyMode) => {
+    setPrivacyMode(mode);
+    if (online) {
+      try {
+        setPrivacyMode(await setPrivacySetting(mode));
+      } catch {
+        // Ignore if disconnected
+      }
+    }
+  };
+
+  const handleReset = async () => {
+    setTurns([]);
+    setSummaryMd('');
+    setSuppressedLocal(0);
+    if (online) {
+      await resetBackendSession();
+      await refreshAnalytics();
+    }
+  };
+
+  const effectiveAnalytics = backendAnalytics && online ? backendAnalytics : computeLocalAnalytics(turns, suppressedLocal);
 
   return (
     <div className="shell">
       <header className="topbar">
         <div className="brand">
           <div className="brand-icon">
-            <Languages size={22} aria-hidden="true" />
+            <Languages size={21} aria-hidden="true" />
           </div>
           <div>
-            <h1>Live Interpreter HUD</h1>
-            <p>Bidirectional DE ↔ EN voice &amp; subtitle bridge for MS Teams Desktop &amp; Chrome</p>
+            <h1>Live Interpreter</h1>
+            <p>Real-Time DE ↔ EN Voice &amp; Subtitle Bridge</p>
           </div>
         </div>
 
+        <nav className="nav-tabs" aria-label="Primary view switch">
+          <button
+            type="button"
+            className={`nav-tab ${view === 'landing' ? 'active' : ''}`}
+            onClick={() => setView('landing')}
+          >
+            <LayoutGrid size={14} aria-hidden="true" />
+            Overview &amp; Sandbox
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${view === 'dashboard' ? 'active' : ''}`}
+            onClick={() => setView('dashboard')}
+          >
+            <BarChart3 size={14} aria-hidden="true" />
+            Interactive Dashboard
+          </button>
+        </nav>
+
         <div className="pill-row">
-          <span className={`pill ${online ? 'ok' : 'warn'}`}>
+          <span className={`pill ${online ? 'ok' : 'teal'}`}>
             <Activity size={13} aria-hidden="true" />
-            {online ? 'Bridge Connected (127.0.0.1:8765)' : 'Bridge Offline'}
+            {online ? 'Bridge Live (127.0.0.1:8765)' : 'Standalone Demo Engine'}
           </span>
           <span className="pill ok">
             <ShieldCheck size={13} aria-hidden="true" />
-            DSGVO: {privacyMode}
+            {privacyMode}
           </span>
-          <button type="button" className="btn btn-accent" onClick={runDemoCall} disabled={simulating}>
-            <Play size={14} aria-hidden="true" />
-            {simulating ? 'Simulating…' : 'Simulate Client Sprint Call'}
-          </button>
         </div>
       </header>
 
-      <div className="grid-main">
-        {/* Left: Live Bidirectional Feed & Controls */}
-        <section className="card" aria-label="Live call interpretation">
-          <div className="card-hdr">
-            <h2 className="card-title">
-              <Mic size={17} aria-hidden="true" />
-              Live Bilingual Call Stream
-            </h2>
-
-            <div className="pill-row">
-              <div className="seg" role="group" aria-label="German formality register">
-                <button
-                  type="button"
-                  className={formality === 'sie' ? 'active' : ''}
-                  onClick={() => setFormality('sie')}
-                >
-                  Sie (Client)
-                </button>
-                <button
-                  type="button"
-                  className={formality === 'du' ? 'active' : ''}
-                  onClick={() => setFormality('du')}
-                >
-                  Du (Team)
-                </button>
-              </div>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setSpeakVoice((v) => !v)}
-                aria-pressed={speakVoice}
-              >
-                <Volume2 size={14} aria-hidden="true" />
-                {speakVoice ? 'Voice On' : 'Text Only'}
-              </button>
-            </div>
-          </div>
-
-          {backchannels.length > 0 && (
-            <div className="bc-wrap" aria-label="Quick German backchannels">
-              {backchannels.map((bc) => (
-                <button
-                  key={bc.id}
-                  type="button"
-                  className="bc-chip"
-                  onClick={() => void handleBackchannel(bc.id)}
-                >
-                  {formality === 'du' ? bc.de_du : bc.de_sie}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="feed" aria-live="polite">
-            {turns.length === 0 ? (
-              <p className="muted">
-                No turns yet. Click &ldquo;Simulate Client Sprint Call&rdquo; or enter German/English below.
-              </p>
-            ) : (
-              turns.map((t, idx) => (
-                <article key={`${t.turn_id}-${idx}`} className={`turn ${t.speaker}`}>
-                  <div className="turn-top">
-                    <span>
-                      {t.speaker === 'client' ? 'CLIENT' : 'YOU'} · {t.source_lang.toUpperCase()} →{' '}
-                      {t.target_lang.toUpperCase()} ({t.formality})
-                    </span>
-                    <span>
-                      {t.latency_ms} ms · {t.provider}
-                    </span>
-                  </div>
-                  <div className="turn-src">{t.source_text}</div>
-                  <div className="turn-dst">{t.translated_text}</div>
-                  {(t.is_mixed_denglisch || t.glossary_applied.length > 0) && (
-                    <div className="tag-row">
-                      {t.is_mixed_denglisch && <span className="tag">Denglisch detected</span>}
-                      {t.glossary_applied.map((g) => (
-                        <span key={g.de} className="tag">
-                          {g.de} → {g.en}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </article>
-              ))
-            )}
-          </div>
-
-          <form
-            className="form-bar"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const text = inputText;
-              setInputText('');
-              void handleTurn(text, speaker);
+      <main>
+        {view === 'landing' ? (
+          <LandingPage
+            formality={formality}
+            setFormality={setFormality}
+            onRunTurn={(text, spk) => runTurn(text, spk)}
+            onOpenDashboard={() => setView('dashboard')}
+            onSpeak={speakUtterance}
+          />
+        ) : (
+          <DashboardView
+            online={online}
+            privacyMode={privacyMode}
+            onTogglePrivacy={handleTogglePrivacy}
+            formality={formality}
+            setFormality={setFormality}
+            turns={turns}
+            analytics={effectiveAnalytics}
+            glossary={glossary}
+            backchannels={backchannels}
+            devices={devices}
+            summaryMd={summaryMd}
+            simulating={simulating}
+            onSimulateCall={handleSimulateCall}
+            onRunTurn={(text, spk) => runTurn(text, spk)}
+            onTriggerEchoTest={async () => {
+              await runTurn('Echo self-feedback frame', 'client', true);
             }}
-          >
-            <select
-              aria-label="Speaker role"
-              value={speaker}
-              onChange={(e) => setSpeaker(e.target.value as SpeakerRole)}
-            >
-              <option value="client">Client (auto DE/EN)</option>
-              <option value="user">You (speak EN → DE)</option>
-            </select>
-            <input
-              className="grow"
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="Enter spoken phrase (e.g. Wann ist die Abnahme geplant?)"
-            />
-            <button type="submit" className="btn btn-teal">
-              Translate
-            </button>
-          </form>
-        </section>
-
-        {/* Right: Teams Audio Routing, Glossary & Recap */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          <section className="card">
-            <h2 className="card-title">
-              <Headphones size={17} aria-hidden="true" />
-              MS Teams &amp; Chrome Routing
-            </h2>
-            {devices ? (
-              <>
-                <div className="pill-row">
-                  <span className={`pill ${devices.virtual_cable_detected ? 'ok' : 'warn'}`}>
-                    {devices.virtual_cable_detected
-                      ? `Virtual Cable: ${devices.virtual_cable_name}`
-                      : 'Virtual Cable Not Detected (Chrome WebRTC Ready)'}
-                  </span>
-                </div>
-                <ul className="muted" style={{ paddingLeft: '16px', display: 'grid', gap: '6px' }}>
-                  {devices.setup_steps.map((s) => (
-                    <li key={s}>{s}</li>
-                  ))}
-                </ul>
-              </>
-            ) : (
-              <p className="muted">Start the local Python server to inspect audio devices.</p>
-            )}
-          </section>
-
-          <section className="card">
-            <h2 className="card-title">
-              <BookOpen size={17} aria-hidden="true" />
-              Corporate Denglisch Glossary ({glossary.length})
-            </h2>
-            <form className="form-bar" onSubmit={handleAddGlossary}>
-              <input
-                type="text"
-                value={newDe}
-                onChange={(e) => setNewDe(e.target.value)}
-                placeholder="German term"
-                style={{ width: '130px' }}
-              />
-              <input
-                type="text"
-                value={newEn}
-                onChange={(e) => setNewEn(e.target.value)}
-                placeholder="English mapping"
-                className="grow"
-              />
-              <button type="submit" className="btn">
-                Add
-              </button>
-            </form>
-            <div className="glossary-list">
-              {glossary.slice(0, 8).map((g) => (
-                <div key={g.de} className="glossary-item">
-                  <span>
-                    <strong>{g.de}</strong> → {g.en}
-                  </span>
-                  <span className="muted">{g.category}</span>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="card">
-            <div className="card-hdr">
-              <h2 className="card-title">
-                <FileText size={17} aria-hidden="true" />
-                Meeting Recap
-              </h2>
-              <button
-                type="button"
-                className="btn"
-                onClick={async () => setSummaryMd((await fetchSummary()).markdown)}
-              >
-                Export Markdown
-              </button>
-            </div>
-            {summaryMd ? (
-              <pre className="summary-box">{summaryMd}</pre>
-            ) : (
-              <p className="muted">Generate a clean bilingual transcript &amp; corporate terms recap after your call.</p>
-            )}
-          </section>
-        </div>
-      </div>
+            onBackchannel={handleBackchannel}
+            onAddGlossary={handleAddGlossary}
+            onDeleteGlossary={handleDeleteGlossary}
+            onExportSummary={handleExportSummary}
+            onResetSession={handleReset}
+            onSpeak={speakUtterance}
+          />
+        )}
+      </main>
     </div>
   );
 }

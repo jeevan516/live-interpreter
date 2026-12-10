@@ -42,6 +42,14 @@ def test_health_devices_metrics_and_glossary_endpoints() -> None:
     assert m.status_code == 200
     assert "interpreter_turns_total" in m.text
 
+    analytics = client.get("/api/analytics")
+    assert analytics.status_code == 200
+    an_body = analytics.json()
+    assert an_body["turn_count"] == 1
+    assert an_body["de_to_en_count"] == 1
+    assert an_body["glossary_hit_count"] >= 1
+    assert len(an_body["latency_history"]) == 1
+
 
 def test_websocket_bidirectional_flow_and_summary() -> None:
     client = TestClient(create_app())
