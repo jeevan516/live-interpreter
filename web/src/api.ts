@@ -25,6 +25,17 @@ export interface InterpretationTurn {
   suppressed: boolean;
   suppression_reason: string | null;
   tts_wav_b64: string | null;
+  stage_latencies?: Record<string, number> | null;
+}
+
+export interface DesktopBridgeStatus {
+  running: boolean;
+  sounddevice_installed: boolean;
+  virtual_cable_detected: boolean;
+  input_device: string | null;
+  output_device: string | null;
+  captured_segments: number;
+  last_error: string | null;
 }
 
 export interface GlossaryEntry {
@@ -81,7 +92,27 @@ export async function fetchHealth() {
     privacy_mode: PrivacyMode;
     default_formality: Formality;
     glossary_count: number;
+    asr_backend?: string;
+    tts_backend?: string;
   }>;
+}
+
+export async function fetchBridgeStatus(): Promise<DesktopBridgeStatus> {
+  const res = await fetch('/api/bridge/status');
+  if (!res.ok) throw new Error('Bridge status failed');
+  return res.json();
+}
+
+export async function startDesktopBridge(): Promise<DesktopBridgeStatus> {
+  const res = await fetch('/api/bridge/start', { method: 'POST' });
+  if (!res.ok) throw new Error('Bridge start failed');
+  return res.json();
+}
+
+export async function stopDesktopBridge(): Promise<DesktopBridgeStatus> {
+  const res = await fetch('/api/bridge/stop', { method: 'POST' });
+  if (!res.ok) throw new Error('Bridge stop failed');
+  return res.json();
 }
 
 export async function fetchDevices(): Promise<AudioDiagnostics> {

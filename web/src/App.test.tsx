@@ -9,15 +9,38 @@ describe('Live Interpreter Landing Page & Dashboard', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders Interactive Landing Page, runs Hero Denglisch sandbox, and navigates to Dashboard telemetry', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === '/health') {
-        return new Response(
-          JSON.stringify({ status: 'ok', privacy_mode: 'local-only', default_formality: 'sie', glossary_count: 2 }),
-          { status: 200 },
-        );
-      }
+  it(
+    'renders Interactive Landing Page, runs Hero Denglisch sandbox, and navigates to Dashboard telemetry',
+    async () => {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/health') {
+          return new Response(
+            JSON.stringify({
+              status: 'ok',
+              privacy_mode: 'local-only',
+              default_formality: 'sie',
+              glossary_count: 2,
+              asr_backend: 'faster-whisper:small',
+              tts_backend: 'piper-local',
+            }),
+            { status: 200 },
+          );
+        }
+        if (url === '/api/bridge/status') {
+          return new Response(
+            JSON.stringify({
+              running: false,
+              sounddevice_installed: false,
+              virtual_cable_detected: false,
+              input_device: null,
+              output_device: null,
+              captured_segments: 0,
+              last_error: null,
+            }),
+            { status: 200 },
+          );
+        }
       if (url === '/api/glossary') {
         return new Response(
           JSON.stringify({ entries: [{ de: 'Abnahme', en: 'client sign-off', category: 'delivery', keep_exact: false }] }),
@@ -133,5 +156,10 @@ describe('Live Interpreter Landing Page & Dashboard', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: /Glossary & Recap/i }));
     expect(screen.getByPlaceholderText(/Search German or English term/i)).toBeInTheDocument();
-  });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Audio & Chrome Bridge/i }));
+    expect(screen.getByText(/ASR: faster-whisper:small/i)).toBeInTheDocument();
+  },
+  15000,
+  );
 });

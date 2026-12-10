@@ -4,6 +4,7 @@ import {
   deleteGlossary,
   fetchAnalytics,
   fetchBackchannels,
+  fetchBridgeStatus,
   fetchDevices,
   fetchGlossary,
   fetchHealth,
@@ -12,9 +13,12 @@ import {
   resetBackendSession,
   sendBackchannel,
   setPrivacySetting,
+  startDesktopBridge,
+  stopDesktopBridge,
   upsertGlossary,
   type AudioDiagnostics,
   type BackchannelPhrase,
+  type DesktopBridgeStatus,
   type Formality,
   type GlossaryEntry,
   type InterpretationTurn,
@@ -53,6 +57,9 @@ export default function App() {
   const [glossary, setGlossary] = useState<GlossaryEntry[]>(DEFAULT_LOCAL_GLOSSARY);
   const [backchannels, setBackchannels] = useState<BackchannelPhrase[]>(DEFAULT_LOCAL_BACKCHANNELS);
   const [devices, setDevices] = useState<AudioDiagnostics>(OFFLINE_DEVICES_FALLBACK);
+  const [bridgeStatus, setBridgeStatus] = useState<DesktopBridgeStatus | null>(null);
+  const [asrBackend, setAsrBackend] = useState('local-vad-fallback');
+  const [ttsBackend, setTtsBackend] = useState('wav-cue+browser-neural');
   const [summaryMd, setSummaryMd] = useState('');
   const [simulating, setSimulating] = useState(false);
 
@@ -72,6 +79,8 @@ export default function App() {
         setOnline(h.status === 'ok');
         setPrivacyMode(h.privacy_mode);
         setFormality(h.default_formality);
+        if (h.asr_backend) setAsrBackend(h.asr_backend);
+        if (h.tts_backend) setTtsBackend(h.tts_backend);
         const [gl, bc, dev, an] = await Promise.all([
           fetchGlossary(),
           fetchBackchannels(),
@@ -82,6 +91,7 @@ export default function App() {
         setBackchannels(bc);
         setDevices(dev);
         setBackendAnalytics(an);
+        fetchBridgeStatus().then(setBridgeStatus).catch(() => {});
       } catch {
         setOnline(false);
       }
@@ -306,6 +316,9 @@ export default function App() {
             glossary={glossary}
             backchannels={backchannels}
             devices={devices}
+            bridgeStatus={bridgeStatus}
+            asrBackend={asrBackend}
+            ttsBackend={ttsBackend}
             summaryMd={summaryMd}
             simulating={simulating}
             onSimulateCall={handleSimulateCall}
@@ -313,6 +326,8 @@ export default function App() {
             onTriggerEchoTest={async () => {
               await runTurn('Echo self-feedback frame', 'client', true);
             }}
+            onStartBridge={async () => setBridgeStatus(await startDesktopBridge())}
+            onStopBridge={async () => setBridgeStatus(await stopDesktopBridge())}
             onBackchannel={handleBackchannel}
             onAddGlossary={handleAddGlossary}
             onDeleteGlossary={handleDeleteGlossary}

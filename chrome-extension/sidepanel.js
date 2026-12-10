@@ -17,8 +17,26 @@ const QUICK_PHRASES = [
   { id: "agree", label: "Kümmere mich" }
 ];
 
-function speakBrowser(text, langCode) {
-  if (!el("chk-speak")?.checked || !("speechSynthesis" in window)) return;
+function playWavBase64(b64) {
+  if (!b64) return;
+  try {
+    const audio = new Audio(`data:audio/wav;base64,${b64}`);
+    audio.play().catch(() => {});
+  } catch {
+    // Ignore autoplay constraints before user gesture
+  }
+}
+
+function speakBrowser(text, langCode, wavB64) {
+  if (!el("chk-speak")?.checked) return;
+  if (wavB64 && text.startsWith("[PCM ")) {
+    playWavBase64(wavB64);
+    return;
+  }
+  if (!("speechSynthesis" in window)) {
+    playWavBase64(wavB64);
+    return;
+  }
   const utter = new SpeechSynthesisUtterance(text);
   utter.lang = langCode === "de" ? "de-DE" : "en-US";
   utter.rate = 1.05;
@@ -54,7 +72,7 @@ function appendTurn(turn) {
   el("feed").appendChild(card);
   el("feed").scrollTop = el("feed").scrollHeight;
 
-  speakBrowser(turn.translated_text, turn.target_lang);
+  speakBrowser(turn.translated_text, turn.target_lang, turn.tts_wav_b64);
 
   if (shimEnabled && turn.target_lang === "de" && turn.tts_wav_b64) {
     chrome.runtime.sendMessage({ type: "INJECT_CALL_AUDIO", wavB64: turn.tts_wav_b64 }).catch(() => {});
@@ -155,6 +173,17 @@ function setupPtt() {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "TAB_AUDIO_LEVEL") {
     el("tab-meter-fill").style.width = `${Math.min(100, msg.level)}%`;
+  } else if (msg?.type === "TAB_PCM_CHUNK" && msg.audioB64) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({
+        type: "audio_chunk",
+        audio_b64: msg.audioB64,
+        sample_rate: msg.sampleRate || 16000,
+        encoding: "pcm_s16le",
+        speaker: "client",
+        formality
+      }));
+    }
   }
 });
 

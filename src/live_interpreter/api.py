@@ -13,8 +13,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .audio_devices import inspect_audio_devices
+from .audio_pipeline import AudioEncoding, EnergyVadChunker, decode_audio_payload
 from .backchannels import BACKCHANNELS
 from .config import Settings
+from .desktop_bridge import DesktopAudioBridge
 from .pipeline import Formality, LangCode, LiveInterpreterEngine, SpeakerRole
 
 
@@ -25,6 +27,16 @@ class InterpretTextRequest(BaseModel):
     explicit_source_lang: LangCode | None = None
     is_echo_flagged: bool = False
     include_audio_cue: bool = False
+
+
+class InterpretAudioRequest(BaseModel):
+    audio_b64: str = Field(..., min_length=4, max_length=3_000_000)
+    sample_rate: int = Field(default=16000, ge=8000, le=48000)
+    encoding: AudioEncoding = "wav"
+    speaker: SpeakerRole = "client"
+    formality: Formality | None = None
+    explicit_source_lang: LangCode | None = None
+    is_echo_flagged: bool = False
 
 
 class GlossaryUpsertRequest(BaseModel):
@@ -46,6 +58,7 @@ class PrivacyModeRequest(BaseModel):
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings()
     engine = LiveInterpreterEngine(settings=cfg)
+    bridge = DesktopAudioBridge(engine)
 
     app = FastAPI(
         title="Live Interpreter Bridge",
@@ -53,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="Real-time bidirectional DE<->EN interpreter for Chrome & MS Teams Desktop",
     )
     app.state.engine = engine
+    app.state.bridge = bridge
 
     app.add_middleware(
         CORSMiddleware,
@@ -73,6 +87,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "cloud_enabled": engine.settings.cloud_translation_enabled,
             "default_formality": engine.settings.interpreter_formality,
             "glossary_count": len(engine.glossary.entries),
+            "asr_backend": engine.asr.available_backend(),
+            "tts_backend": engine.tts.available_backend(),
         }
 
     @app.get("/metrics")
@@ -126,6 +142,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return asdict(turn)
 
+    @app.post("/api/interpret/audio")
+    async def interpret_audio(req: InterpretAudioRequest) -> dict[str, object]:
+        try:
+            decoded = decode_audio_payload(
+                req.audio_b64,
+                sample_rate=req.sample_rate,
+                encoding=req.encoding,
+                max_bytes=cfg.max_audio_bytes,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        turn = await engine.interpret_audio(
+            decoded,
+            speaker=req.speaker,
+            formality=req.formality,
+            explicit_source_lang=req.explicit_source_lang,
+            is_echo_flagged=req.is_echo_flagged,
+        )
+        return asdict(turn)
+
+    @app.get("/api/bridge/status")
+    def bridge_status() -> dict[str, object]:
+        return asdict(bridge.status())
+
+    @app.post("/api/bridge/start")
+    async def bridge_start() -> dict[str, object]:
+        return asdict(await bridge.start())
+
+    @app.post("/api/bridge/stop")
+    async def bridge_stop() -> dict[str, object]:
+        return asdict(await bridge.stop())
+
     @app.post("/api/settings/privacy")
     def set_privacy(req: PrivacyModeRequest) -> dict[str, object]:
         engine.settings.interpreter_privacy_mode = req.privacy_mode
@@ -153,12 +201,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def ws_interpret(websocket: WebSocket) -> None:
         await websocket.accept()
         engine.metrics.active_sessions.inc()
+        vad_chunkers: dict[SpeakerRole, EnergyVadChunker] = {
+            "client": EnergyVadChunker(
+                rms_threshold=engine.settings.vad_rms_threshold,
+                silence_ms=float(engine.settings.vad_silence_ms),
+                min_speech_ms=float(engine.settings.vad_min_speech_ms),
+            ),
+            "user": EnergyVadChunker(
+                rms_threshold=engine.settings.vad_rms_threshold,
+                silence_ms=float(engine.settings.vad_silence_ms),
+                min_speech_ms=float(engine.settings.vad_min_speech_ms),
+            ),
+        }
         try:
             await websocket.send_json(
                 {
                     "type": "hello",
                     "privacy_mode": engine.settings.interpreter_privacy_mode,
                     "default_formality": engine.settings.interpreter_formality,
+                    "asr_backend": engine.asr.available_backend(),
+                    "tts_backend": engine.tts.available_backend(),
                 }
             )
             while True:
@@ -174,6 +236,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     active = bool(msg.get("active", False))
                     engine.gate.set_ptt(active)
                     await websocket.send_json({"type": "ptt_ack", "active": active})
+                    if not active:
+                        # Flush any pending user speech segment when PTT key is released
+                        empty_chunk = decode_audio_payload("AAAA", sample_rate=16000, encoding="pcm_s16le")
+                        flushed = vad_chunkers["user"].push(empty_chunk, commit=True)
+                        if flushed.ready_segment is not None:
+                            turn = await engine.interpret_audio(
+                                flushed.ready_segment,
+                                speaker="user",
+                                formality=msg.get("formality"),
+                                explicit_source_lang=msg.get("explicit_source_lang"),
+                            )
+                            await websocket.send_json({"type": "turn", "turn": asdict(turn)})
+                elif kind == "audio_chunk":
+                    spk: SpeakerRole = "user" if msg.get("speaker") == "user" else "client"
+                    try:
+                        chunk = decode_audio_payload(
+                            str(msg.get("audio_b64", "")),
+                            sample_rate=int(msg.get("sample_rate", 16000)),
+                            encoding="wav" if msg.get("encoding") == "wav" else "pcm_s16le",
+                            max_bytes=cfg.max_audio_bytes,
+                        )
+                    except (ValueError, TypeError) as exc:
+                        await websocket.send_json({"type": "error", "detail": str(exc)})
+                        continue
+                    vad_res = vad_chunkers[spk].push(chunk, commit=bool(msg.get("commit", False)))
+                    await websocket.send_json(
+                        {"type": "vad_state", "speaker": spk, "speaking": vad_res.speaking, "rms": vad_res.rms}
+                    )
+                    if vad_res.ready_segment is not None:
+                        turn = await engine.interpret_audio(
+                            vad_res.ready_segment,
+                            speaker=spk,
+                            formality=msg.get("formality"),
+                            explicit_source_lang=msg.get("explicit_source_lang"),
+                            is_echo_flagged=bool(msg.get("is_echo_flagged", False)),
+                        )
+                        await websocket.send_json({"type": "turn", "turn": asdict(turn)})
                 elif kind == "backchannel":
                     turn = engine.trigger_backchannel(
                         phrase_id=str(msg.get("phrase_id", "")),

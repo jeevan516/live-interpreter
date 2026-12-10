@@ -16,6 +16,7 @@ import {
 import type {
   AudioDiagnostics,
   BackchannelPhrase,
+  DesktopBridgeStatus,
   Formality,
   GlossaryEntry,
   InterpretationTurn,
@@ -37,11 +38,16 @@ interface DashboardViewProps {
   glossary: GlossaryEntry[];
   backchannels: BackchannelPhrase[];
   devices: AudioDiagnostics;
+  bridgeStatus?: DesktopBridgeStatus | null;
+  asrBackend?: string;
+  ttsBackend?: string;
   summaryMd: string;
   simulating: boolean;
   onSimulateCall: () => void;
   onRunTurn: (text: string, speaker: SpeakerRole) => Promise<InterpretationTurn>;
   onTriggerEchoTest: () => Promise<void>;
+  onStartBridge?: () => Promise<void>;
+  onStopBridge?: () => Promise<void>;
   onBackchannel: (phraseId: string) => void;
   onAddGlossary: (de: string, en: string) => Promise<void>;
   onDeleteGlossary: (de: string) => Promise<void>;
@@ -61,11 +67,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   glossary,
   backchannels,
   devices,
+  bridgeStatus,
+  asrBackend = 'local-vad-fallback',
+  ttsBackend = 'wav-cue+browser-neural',
   summaryMd,
   simulating,
   onSimulateCall,
   onRunTurn,
   onTriggerEchoTest,
+  onStartBridge,
+  onStopBridge,
   onBackchannel,
   onAddGlossary,
   onDeleteGlossary,
@@ -333,6 +344,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </button>
                     )}
                     {t.is_mixed_denglisch && <span className="tag">Mixed Denglisch</span>}
+                    {t.stage_latencies && (
+                      <span className="tag">
+                        {Object.entries(t.stage_latencies)
+                          .map(([k, v]) => `${k.replace('_ms', '')}:${v}ms`)
+                          .join(' · ')}
+                      </span>
+                    )}
                     {t.glossary_applied.map((g) => (
                       <span key={g.de} className="tag">
                         {g.de} → {g.en}
@@ -461,7 +479,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   ? `Virtual Cable Ready: ${devices.virtual_cable_name}`
                   : 'Virtual Cable Not Detected (Browser WebRTC Ready)'}
               </span>
+              <span className="pill teal">ASR: {asrBackend}</span>
+              <span className="pill">TTS: {ttsBackend}</span>
             </div>
+            {(onStartBridge || onStopBridge) && (
+              <div className="pill-row">
+                <button
+                  type="button"
+                  className="btn btn-teal"
+                  disabled={!online || bridgeStatus?.running}
+                  onClick={() => void onStartBridge?.()}
+                >
+                  Start Teams Audio Loop
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!online || !bridgeStatus?.running}
+                  onClick={() => void onStopBridge?.()}
+                >
+                  Stop Loop
+                </button>
+                {bridgeStatus?.last_error && (
+                  <span className="muted" style={{ color: 'var(--accent)' }}>
+                    {bridgeStatus.last_error}
+                  </span>
+                )}
+              </div>
+            )}
             <ul className="muted" style={{ paddingLeft: '16px', display: 'grid', gap: '8px' }}>
               {devices.setup_steps.map((s) => (
                 <li key={s}>{s}</li>

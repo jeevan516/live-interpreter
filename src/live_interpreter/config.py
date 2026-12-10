@@ -17,6 +17,14 @@ class Settings(BaseSettings):
     interpreter_formality: Literal["sie", "du"] = Field(default="sie")
 
     whisper_model_size: Literal["tiny", "base", "small"] = Field(default="small")
+    asr_provider: Literal["auto", "faster_whisper", "openai_compat", "fallback"] = Field(default="auto")
+    tts_provider: Literal["auto", "piper", "edge_tts", "tone_cue"] = Field(default="auto")
+    piper_model_path: str = Field(default="")
+
+    vad_rms_threshold: float = Field(default=0.012, ge=0.001, le=0.5)
+    vad_silence_ms: int = Field(default=350, ge=100, le=2000)
+    vad_min_speech_ms: int = Field(default=240, ge=80, le=1500)
+    max_audio_bytes: int = Field(default=2_097_152, ge=16_384, le=8_388_608)
 
     translator_provider: Literal["offline", "openai_compat"] = Field(default="offline")
     llm_api_base: str = Field(default="")
@@ -36,6 +44,15 @@ class Settings(BaseSettings):
         return (
             self.interpreter_privacy_mode == "eu-cloud"
             and self.translator_provider == "openai_compat"
+            and bool(self.llm_api_base.strip())
+            and bool(self.llm_api_key.strip())
+        )
+
+    @property
+    def cloud_asr_enabled(self) -> bool:
+        return (
+            self.interpreter_privacy_mode == "eu-cloud"
+            and self.asr_provider in ("auto", "openai_compat")
             and bool(self.llm_api_base.strip())
             and bool(self.llm_api_key.strip())
         )

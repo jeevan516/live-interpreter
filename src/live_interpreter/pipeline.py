@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import base64
-import io
 import json
-import math
 import re
-import struct
 import time
-import wave
 from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import urlparse
 
 import httpx
 
+from .audio_pipeline import AsrRouter, DecodedAudio, TtsRouter, synthesize_confirmation_wav_b64
 from .backchannels import BACKCHANNELS
 from .config import Settings
 from .glossary import GlossaryEntry, GlossaryStore
@@ -74,26 +70,8 @@ class InterpretationTurn:
     suppressed: bool = False
     suppression_reason: str | None = None
     tts_wav_b64: str | None = None
+    stage_latencies: dict[str, float] | None = None
     timestamp_epoch: float = field(default_factory=time.time)
-
-
-def synthesize_confirmation_wav_b64(target_lang: LangCode, duration_ms: int = 160) -> str:
-    """Generate a subtle clean PCM WAV tone cue for headless audio bridge testing."""
-    sample_rate = 16000
-    n_samples = int(sample_rate * (duration_ms / 1000.0))
-    freq = 523.25 if target_lang == "en" else 440.0
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        frames = bytearray()
-        for i in range(n_samples):
-            env = math.sin(math.pi * i / max(1, n_samples - 1))
-            val = int(4200 * env * math.sin(2.0 * math.pi * freq * i / sample_rate))
-            frames.extend(struct.pack("<h", val))
-        wf.writeframes(bytes(frames))
-    return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 # High-signal business German <-> English patterns for offline/zero-key functionality & deterministic fallback.
@@ -379,6 +357,8 @@ class LiveInterpreterEngine:
         self._turn_seq = 0
         self.suppressed_count = 0
         self.transcript: list[InterpretationTurn] = []
+        self.asr = AsrRouter(self.settings)
+        self.tts = TtsRouter(self.settings)
 
     async def interpret_text(
         self,
@@ -471,9 +451,106 @@ class LiveInterpreterEngine:
             latency_ms=latency_ms,
             glossary_applied=glossary_applied,
             tts_wav_b64=audio_b64,
+            stage_latencies={"mt_ms": latency_ms},
         )
         self.transcript.append(turn)
         return turn
+
+    async def interpret_audio(
+        self,
+        audio: DecodedAudio,
+        speaker: SpeakerRole = "client",
+        formality: Formality | None = None,
+        explicit_source_lang: LangCode | None = None,
+        is_echo_flagged: bool = False,
+    ) -> InterpretationTurn:
+        """Transcribe PCM/WAV speech segment, translate cleanly, and synthesize neural/cue audio."""
+        t0 = time.perf_counter()
+        active_formality: Formality = formality or self.settings.interpreter_formality
+
+        suppressed, reason = self.gate.should_suppress(speaker=speaker, is_echo_flagged=is_echo_flagged)
+        if suppressed:
+            self._turn_seq += 1
+            self.suppressed_count += 1
+            self.metrics.echo_suppressed_total.labels(reason=reason or "unknown").inc()
+            return InterpretationTurn(
+                turn_id=f"turn-{self._turn_seq}",
+                speaker=speaker,
+                source_lang="de" if speaker == "client" else "en",
+                target_lang="en" if speaker == "client" else "de",
+                source_text="[suppressed audio frame]",
+                translated_text="",
+                formality=active_formality,
+                detection_confidence=0.0,
+                is_mixed_denglisch=False,
+                provider="echo-gate",
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                glossary_applied=[],
+                suppressed=True,
+                suppression_reason=reason,
+            )
+
+        t_asr0 = time.perf_counter()
+        asr_res = await self.asr.transcribe(audio, explicit_source_lang)
+        asr_ms = round((time.perf_counter() - t_asr0) * 1000.0, 2)
+        if not asr_res.text:
+            self._turn_seq += 1
+            return InterpretationTurn(
+                turn_id=f"turn-{self._turn_seq}",
+                speaker=speaker,
+                source_lang=asr_res.language,
+                target_lang="en" if asr_res.language == "de" else "de",
+                source_text="",
+                translated_text="",
+                formality=active_formality,
+                detection_confidence=0.0,
+                is_mixed_denglisch=False,
+                provider=asr_res.provider,
+                latency_ms=asr_ms,
+                glossary_applied=[],
+                suppressed=True,
+                suppression_reason="empty_speech",
+            )
+
+        turn = await self.interpret_text(
+            text=asr_res.text,
+            speaker=speaker,
+            formality=active_formality,
+            explicit_source_lang=explicit_source_lang or asr_res.language,
+            is_echo_flagged=False,
+            include_audio_cue=False,
+        )
+        t_tts0 = time.perf_counter()
+        tts_out = await self.tts.synthesize(turn.translated_text, turn.target_lang)
+        tts_ms = round((time.perf_counter() - t_tts0) * 1000.0, 2)
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        enriched = InterpretationTurn(
+            turn_id=turn.turn_id,
+            speaker=turn.speaker,
+            source_lang=turn.source_lang,
+            target_lang=turn.target_lang,
+            source_text=turn.source_text,
+            translated_text=turn.translated_text,
+            formality=turn.formality,
+            detection_confidence=asr_res.confidence,
+            is_mixed_denglisch=turn.is_mixed_denglisch,
+            provider=f"{asr_res.provider}+{turn.provider}+{tts_out.provider}",
+            latency_ms=total_ms,
+            glossary_applied=turn.glossary_applied,
+            suppressed=False,
+            suppression_reason=None,
+            tts_wav_b64=tts_out.audio_b64,
+            stage_latencies={
+                "asr_ms": asr_ms,
+                "mt_ms": turn.latency_ms,
+                "tts_ms": tts_ms,
+            },
+            timestamp_epoch=turn.timestamp_epoch,
+        )
+        if self.transcript and self.transcript[-1].turn_id == turn.turn_id:
+            self.transcript[-1] = enriched
+        return enriched
 
     def trigger_backchannel(self, phrase_id: str, formality: Formality | None = None) -> InterpretationTurn | None:
         active_formality: Formality = formality or self.settings.interpreter_formality
