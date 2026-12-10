@@ -73,6 +73,10 @@ export default function App() {
   };
 
   useEffect(() => {
+    // Skip local FastAPI probes when hosted as a static GitHub Pages demo
+    if (typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')) {
+      return;
+    }
     void (async () => {
       try {
         const h = await fetchHealth();
