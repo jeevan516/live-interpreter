@@ -11,7 +11,7 @@
       <div class="title-row">
         <span class="badge-live" id="ws-dot"></span>
         <h1>Live Interpreter</h1>
-        <span class="chip">Meet &amp; Teams</span>
+        <a class="chip" id="lnk-live" href="http://127.0.0.1:8765/#live" target="_blank" rel="noopener">Try it live</a>
       </div>
       <div class="sub" id="ws-status">Connecting to 127.0.0.1:8765…</div>
     </header>
@@ -25,23 +25,23 @@
       </div>
 
       <div class="row between">
-        <div class="seg" role="group" aria-label="German formality register">
-          <button id="btn-sie" class="seg-btn active" type="button">Sie (Client)</button>
-          <button id="btn-du" class="seg-btn" type="button">Du (Team)</button>
+        <div class="seg" role="group" aria-label="German style: formal Sie for clients, casual du for your team" title="German style: formal Sie for clients, casual du for your team">
+          <button id="btn-sie" class="seg-btn active" type="button">Formal (Sie)</button>
+          <button id="btn-du" class="seg-btn" type="button">Casual (du)</button>
         </div>
         <button id="btn-captions-toggle" class="btn btn-sm" type="button" aria-pressed="true">
           Captions: Auto
         </button>
         <label class="voice-toggle">
           <input id="chk-speak" type="checkbox" checked />
-          <span>Voice</span>
+          <span>Speak aloud</span>
         </label>
       </div>
 
       <div class="meter-row">
-        <span>Tab Audio</span>
+        <span>Call audio level</span>
         <div class="meter-track"><div id="tab-meter-fill" class="meter-fill"></div></div>
-        <button id="btn-mic-setup" class="btn btn-sm" type="button" title="Grant extension mic permission">
+        <button id="btn-mic-setup" class="btn btn-sm" type="button" title="Allow the extension to use your microphone (one time)">
           Mic Setup
         </button>
       </div>
@@ -49,7 +49,7 @@
     </section>
 
     <section class="backchannels">
-      <div class="sec-label">Instant German Backchannels (~50ms)</div>
+      <div class="sec-label" title="Short stock replies that play in German at once">Quick replies in German (instant)</div>
       <div class="bc-grid" id="bc-grid"></div>
     </section>
 
@@ -57,7 +57,7 @@
 
     <footer class="composer">
       <button id="btn-ptt" class="btn btn-ptt" type="button">
-        Hold to Speak English → Client Hears German
+        Hold and speak English: the other side hears German
       </button>
       <form id="text-form" class="form-row">
         <select id="speaker-select" aria-label="Speaker">
