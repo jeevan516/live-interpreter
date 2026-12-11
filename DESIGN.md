@@ -1,0 +1,47 @@
+# Live Interpreter: design notes
+
+Goal: someone who has never seen the tool understands in one sentence what it does, can test it in a minute, and can
+read the result from across the room.
+
+## Identity
+Warm "interpreter's booth" look: ink-navy surfaces (dark) or warm paper (light), with two signal colours that carry
+meaning everywhere: **amber = what you do / the German side you speak**, **teal = translation / the result**.
+System font stack only (no web fonts, no third-party requests; the app is privacy-first).
+
+## Tokens (`web/src/styles.css`, `:root` and `:root[data-theme='light']`)
+| Token | Dark | Light | Use |
+|---|---|---|---|
+| `--bg` / `--surface` / `--surface-2` | #08101c / #121f35 / #192a46 | #f6f1e7 / #fffdf8 / #f3ecdd | page, cards, chips |
+| `--fg` / `--muted` | #eef3fb / #9db0cb | #1a2232 / #50596b | text (both >= 4.5:1 on surface) |
+| `--accent` / `--on-accent` | #f2a541 / #11151d | #9a5200 / #fff | primary actions, steps |
+| `--teal` / `--on-teal` | #2dd4bf / #08131d | #0b7168 / #fff | translation, secondary action |
+| `--green` `--rose` | #4ade80 `#fb7185` | #17703a `#b4123f` | status ok / error |
+| `--fs-subtitle` | clamp(22px, 2.4vw + 10px, 44px) | | live subtitles, readable at 2560 px |
+| spacing | 8 / 16 / 24 / 32 px | | `--sp-1..4` |
+
+Accent and status colours are used as text colour too, so each theme defines its own darker/lighter value instead of
+reusing one hex. The theme follows the OS and can be toggled (stored in `localStorage`).
+
+## Layout
+- `Start`: one-sentence promise, big **Try it live** button, system status, 3-step setup (Chrome or Teams desktop
+  tabs), plain-language glossary of the jargon.
+- `Try it live`: status strip, 1 choose / 2 speak / 3 type, result with large bilingual subtitles, per-stage
+  latency bars, feedback, history.
+- Content width 1260 px, 1760 px from 1800 px wide, 2100 px from 2300 px; font size scales up at those breakpoints.
+  Single column below 980 px; non-sticky header below 720 px. Checked at 390, 1440 and 2560.
+
+## Plain language
+Technical terms live in one place (`JARGON` in `components/ui.tsx`): echo protection (half-duplex echo gate), formal or
+casual German (register Sie/du), quick replies (backchannels), private mode (local-only/DSGVO), mixed German-English
+(Denglisch), word list (glossary). Each has a "?" hint (hover, focus or tap) and an entry on the Start page.
+
+## Accessibility
+Skip link, visible 3 px focus ring, labelled inputs, `role=radiogroup` / `tablist` / `meter` / `status` where used,
+status never by colour alone (text + sr-only suffix), AA contrast in both themes, targets >= 38 px,
+`prefers-reduced-motion` disables every animation (only transform/opacity animate otherwise).
+
+## Honesty rules for the live test
+- No mic path without the local server (audio never goes to a cloud service; no Web Speech API).
+- Without the server (GitHub Pages) only typed/sample text works, labelled "browser demo": a short phrase list plus
+  the word list, no real timings, no voice.
+- A placeholder transcript (no Whisper model) and a rough word-by-word translation are both flagged in the result.

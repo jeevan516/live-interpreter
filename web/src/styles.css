@@ -556,3 +556,7 @@ a.btn { text-decoration: none; }
 .notice-inline.ok { border-color: color-mix(in srgb, var(--green) 55%, transparent); background: color-mix(in srgb, var(--green) 9%, var(--surface)); }
 .notice-inline.ok svg { color: var(--green); }
 .lat-pending { font-size: 13px; }
+
+.status-cell.idle .status-dot { background: var(--muted); }
+.cmd { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .topbar { position: static; } }

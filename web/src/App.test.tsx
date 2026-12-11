@@ -135,7 +135,7 @@ describe('Live Interpreter Landing Page & Dashboard', () => {
 
     render(<App />);
 
-    await waitFor(() => expect(screen.getByText(/Server connected \(127\.0\.0\.1:8765\)/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Server connected \(/i)).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /How it works/i }));
 
     // Hero Interactive Translation Pipeline Preview

@@ -335,7 +335,7 @@ export default function App() {
         <div className="pill-row">
           <span className={`pill ${online ? 'ok' : 'teal'}`} title={online ? 'The interpreter server on this computer is running.' : 'No server found. Pages show a small browser demo.'}>
             <Activity size={13} aria-hidden="true" />
-            {online ? 'Server connected (127.0.0.1:8765)' : 'Browser demo only'}
+            {online ? `Server connected (${window.location.host || '127.0.0.1:8765'})` : 'Browser demo only'}
           </span>
           <span className="pill ok hide-sm">
             <ShieldCheck size={13} aria-hidden="true" />

@@ -13,6 +13,30 @@ Bidirectional **German ↔ English** live voice interpreter built for **Microsof
 - **Instant German Backchannels (~50 ms)**: One-click localized acknowledgements (*"Alles klar, ich habe das verstanden"*, *"Kurze Rückfrage..."*).
 - **Local DSGVO Privacy Mode (`local-only`)**: Works offline with zero external audio transmission by default, with optional HTTPS EU-cloud LLM support and Prometheus `/metrics`.
 
+## Try it live (test the interpreter once, then improve it)
+
+Start the server, open <http://127.0.0.1:8765/> and press the amber **Try it live** button (or open `/#live`).
+
+1. **Allow microphone**, then hold **Hold to talk** (or the space bar) and say a sentence. Or type one, or click a sample
+   (including Denglisch such as *"Können wir das Ticket heute noch im Sprint deployen?"*).
+2. You see the transcript, detected language and direction, glossary hits, a rough/good flag for the translation and the
+   time of each step (speech to text, translation, spoken voice). **Play spoken translation** creates the voice on demand.
+3. Rate it (Good / Needs work) and write a better translation. Feedback is saved **locally** in
+   `data/live_test_feedback.jsonl` (gitignored) and listed on the page. A correction is remembered: the same sentence is
+   translated with your text next time. **Add to word list** turns a try into a glossary term. Download everything as JSON.
+
+Privacy: audio goes only to the server on your computer (Whisper runs locally; no Web Speech API, no cloud). On the
+GitHub Pages demo there is no server, so the page says so, shows the start command, and only the typed/sample path works
+with the small browser demo engine (not the real pipeline, no real timings).
+
+API additions: `GET/POST /api/feedback`, `DELETE /api/feedback/{id}`, `POST /api/feedback/{id}/glossary`, `POST /api/tts`.
+Design system: see [DESIGN.md](DESIGN.md).
+
+![Start page](docs/screenshots/home-dark-1440.png)
+![Try it live](docs/screenshots/live-mic-dark-1440.png)
+![Light theme, 390 px](docs/screenshots/live-light-390.png)
+![Without a server](docs/screenshots/live-offline-light-1440.png)
+
 ## Quick Start
 
 ### 1. Run the Local Interpreter Bridge + Web Companion

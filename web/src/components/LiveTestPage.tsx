@@ -372,6 +372,7 @@ export function LiveTestPage(props: Props) {
         />
         <StatusCell
           ok={micState === 'ready'}
+          idle={micState === 'idle' || micState === 'asking'}
           warn={micState === 'blocked' || micState === 'unsupported'}
           label="Microphone"
           value={
@@ -948,11 +949,12 @@ export function LiveTestPage(props: Props) {
 function StatusCell(props: {
   ok: boolean;
   warn?: boolean;
+  idle?: boolean;
   label: string;
   value: string;
   hint?: 'localOnly';
 }) {
-  const state = props.warn ? 'warn' : props.ok ? 'ok' : 'off';
+  const state = props.warn ? 'warn' : props.ok ? 'ok' : props.idle ? 'idle' : 'off';
   return (
     <div className={`status-cell ${state}`}>
       <span className="status-dot" aria-hidden="true" />
@@ -962,7 +964,7 @@ function StatusCell(props: {
         </div>
         <div className="status-value">
           {props.value}
-          <span className="sr-only">{state === 'ok' ? ' (ok)' : state === 'warn' ? ' (needs attention)' : ' (not ready)'}</span>
+          <span className="sr-only">{state === 'ok' ? ' (ok)' : state === 'warn' ? ' (needs attention)' : state === 'idle' ? ' (waiting for you)' : ' (not ready)'}</span>
         </div>
       </div>
     </div>

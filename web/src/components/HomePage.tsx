@@ -41,7 +41,8 @@ export function HomePage({ online, hosted, asrBackend, ttsBackend, onTryLive, on
             </button>
           </div>
           <p className="muted">
-            <ShieldCheck size={14} aria-hidden="true" /> <Hint term="localOnly">Private by default</Hint>. The test takes about a minute.
+            <ShieldCheck size={14} aria-hidden="true" /> <Hint term="localOnly">Private by default</Hint>
+            {' '}Your audio stays on this computer. The test takes about a minute.
           </p>
         </div>
 
