@@ -26,6 +26,8 @@ export interface InterpretationTurn {
   suppression_reason: string | null;
   tts_wav_b64: string | null;
   stage_latencies?: Record<string, number> | null;
+  tts_provider?: string | null;
+  translation_quality?: 'phrase' | 'good' | 'rough' | 'correction' | null;
 }
 
 export interface DesktopBridgeStatus {
@@ -201,4 +203,107 @@ export async function fetchSummary(): Promise<{ markdown: string }> {
 
 export async function resetBackendSession(): Promise<void> {
   await fetch('/api/session/reset', { method: 'POST' });
+}
+
+export type FeedbackRating = 'up' | 'down';
+export type InputMode = 'text' | 'sample' | 'mic';
+
+export interface FeedbackEntry {
+  id: string;
+  rating: FeedbackRating;
+  source_text: string;
+  translated_text: string;
+  source_lang: LangCode;
+  target_lang: LangCode;
+  correction: string;
+  note: string;
+  provider: string;
+  latency_ms: number;
+  stage_latencies: Record<string, number> | null;
+  input_mode: InputMode;
+  glossary_added: boolean;
+  created_epoch: number;
+}
+
+export type FeedbackInput = Omit<FeedbackEntry, 'id' | 'glossary_added' | 'created_epoch'>;
+
+export async function interpretTextLive(params: {
+  text: string;
+  formality: Formality;
+  explicit_source_lang?: LangCode | null;
+}): Promise<InterpretationTurn> {
+  const res = await fetch('/api/interpret/text', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    // speaker "user" so the echo gate (which only guards the client channel) never swallows a test sentence
+    body: JSON.stringify({ ...params, speaker: 'user', include_audio_cue: false }),
+  });
+  if (!res.ok) throw new Error('Interpretation failed');
+  return res.json();
+}
+
+export async function synthesizeSpeech(
+  text: string,
+  lang: LangCode,
+): Promise<{ audio_b64: string; tts_provider: string; tts_ms: number }> {
+  const res = await fetch('/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, lang }),
+  });
+  if (!res.ok) throw new Error('Voice failed');
+  return res.json();
+}
+
+export async function interpretAudioLive(params: {
+  audio_b64: string;
+  sample_rate: number;
+  formality: Formality;
+  explicit_source_lang?: LangCode | null;
+}): Promise<InterpretationTurn> {
+  const res = await fetch('/api/interpret/audio', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...params, encoding: 'pcm_s16le', speaker: 'user' }),
+  });
+  if (!res.ok) {
+    let detail = 'Audio interpretation failed';
+    try {
+      detail = (await res.json()).detail ?? detail;
+    } catch {
+      // keep generic message
+    }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function fetchFeedback(): Promise<FeedbackEntry[]> {
+  const res = await fetch('/api/feedback');
+  if (!res.ok) throw new Error('Failed to load feedback');
+  return (await res.json()).entries;
+}
+
+export async function saveFeedback(input: FeedbackInput): Promise<FeedbackEntry> {
+  const res = await fetch('/api/feedback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error('Feedback save failed');
+  return (await res.json()).entry;
+}
+
+export async function deleteFeedback(id: string): Promise<void> {
+  const res = await fetch(`/api/feedback/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Feedback delete failed');
+}
+
+export async function promoteFeedbackToGlossary(id: string, de: string, en: string): Promise<void> {
+  const res = await fetch(`/api/feedback/${encodeURIComponent(id)}/glossary`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ de, en, category: 'custom' }),
+  });
+  if (!res.ok) throw new Error('Glossary save failed');
 }

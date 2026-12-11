@@ -45,6 +45,7 @@ interface DashboardViewProps {
   simulating: boolean;
   onSimulateCall: () => void;
   onRunTurn: (text: string, speaker: SpeakerRole) => Promise<InterpretationTurn>;
+  onIncomingTurn?: (turn: InterpretationTurn) => void;
   onTriggerEchoTest: () => Promise<void>;
   onStartBridge?: () => Promise<void>;
   onStopBridge?: () => Promise<void>;
@@ -53,7 +54,7 @@ interface DashboardViewProps {
   onDeleteGlossary: (de: string) => Promise<void>;
   onExportSummary: () => Promise<void>;
   onResetSession: () => Promise<void>;
-  onSpeak: (text: string, lang: 'de' | 'en') => void;
+  onSpeak: (text: string, lang: 'de' | 'en', wavB64?: string | null) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -74,6 +75,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   simulating,
   onSimulateCall,
   onRunTurn,
+  onIncomingTurn,
   onTriggerEchoTest,
   onStartBridge,
   onStopBridge,
@@ -94,15 +96,216 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [micLevel, setMicLevel] = useState(0);
   const [micActive, setMicActive] = useState(false);
   const [micError, setMicError] = useState('');
+  const [copiedExtPath, setCopiedExtPath] = useState(false);
+  const [liveVoiceActive, setLiveVoiceActive] = useState(false);
+  const [liveVoiceLevel, setLiveVoiceLevel] = useState(0);
+  const [liveVoiceStatus, setLiveVoiceStatus] = useState('');
   const micTimerRef = useRef<number | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
+  const liveVoiceRef = useRef<{
+    ws: WebSocket | null;
+    ctx: AudioContext | null;
+    stream: MediaStream | null;
+    proc: ScriptProcessorNode | null;
+    rec: { stop: () => void } | null;
+  }>({ ws: null, ctx: null, stream: null, proc: null, rec: null });
+
+  const stopLiveVoice = () => {
+    const cur = liveVoiceRef.current;
+    if (cur.proc) {
+      cur.proc.disconnect();
+      cur.proc.onaudioprocess = null;
+      cur.proc = null;
+    }
+    if (cur.ws && cur.ws.readyState === WebSocket.OPEN) {
+      // Flush remaining VAD buffer in Python backend
+      cur.ws.send(
+        JSON.stringify({
+          type: 'audio_chunk',
+          audio_b64: 'AAAA',
+          sample_rate: 16000,
+          encoding: 'pcm_s16le',
+          speaker,
+          formality,
+          commit: true,
+        }),
+      );
+      window.setTimeout(() => {
+        cur.ws?.close();
+      }, 250);
+    } else {
+      cur.ws?.close();
+    }
+    cur.ws = null;
+    if (cur.stream) {
+      cur.stream.getTracks().forEach((t) => t.stop());
+      cur.stream = null;
+    }
+    if (cur.ctx) {
+      void cur.ctx.close();
+      cur.ctx = null;
+    }
+    if (cur.rec) {
+      try {
+        cur.rec.stop();
+      } catch {
+        // Ignore
+      }
+      cur.rec = null;
+    }
+    setLiveVoiceActive(false);
+    setLiveVoiceLevel(0);
+  };
 
   useEffect(() => {
     return () => {
       if (micTimerRef.current) window.clearInterval(micTimerRef.current);
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
+      stopLiveVoice();
     };
   }, []);
+
+  const toggleLiveVoiceInput = async () => {
+    if (liveVoiceActive) {
+      stopLiveVoice();
+      setLiveVoiceStatus('Stopped microphone capture.');
+      return;
+    }
+    setLiveVoiceStatus('');
+
+    if (!online) {
+      const win = window as unknown as {
+        SpeechRecognition?: new () => {
+          lang: string;
+          continuous: boolean;
+          interimResults: boolean;
+          onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+          onerror: ((e: { error?: string }) => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+        webkitSpeechRecognition?: new () => {
+          lang: string;
+          continuous: boolean;
+          interimResults: boolean;
+          onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+          onerror: ((e: { error?: string }) => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+      };
+      const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        setLiveVoiceStatus('Start FastAPI (:8765) for Whisper mic ASR or open in Chrome/Edge.');
+        return;
+      }
+      const rec = new SpeechRec();
+      rec.lang = speaker === 'client' ? 'de-DE' : 'en-US';
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.onresult = (e) => {
+        for (let i = e.resultIndex; i < e.results.length; i += 1) {
+          if (e.results[i].isFinal) {
+            const spoken = e.results[i][0]?.transcript?.trim();
+            if (spoken) {
+              void onRunTurn(spoken, speaker).then((t) => {
+                if (!t.suppressed && speakVoice) onSpeak(t.translated_text, t.target_lang, t.tts_wav_b64);
+              });
+            }
+          }
+        }
+      };
+      rec.onerror = (e) => {
+        setLiveVoiceStatus(`Speech input error: ${e.error || 'unavailable'}`);
+        setLiveVoiceActive(false);
+      };
+      liveVoiceRef.current.rec = rec;
+      rec.start();
+      setLiveVoiceActive(true);
+      setLiveVoiceStatus('Listening via browser SpeechRecognition…');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${wsProto}//${window.location.host}/ws/interpret`);
+      const ctx = new AudioContext();
+      const src = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(2048, 1, 1);
+      const zero = ctx.createGain();
+      zero.gain.value = 0;
+
+      liveVoiceRef.current = { ws, ctx, stream, proc, rec: null };
+
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === 'vad_state') {
+            setLiveVoiceLevel(Math.min(100, Math.round((msg.rms || 0) * 650)));
+          } else if (msg.type === 'turn' && msg.turn) {
+            const turn = msg.turn as InterpretationTurn;
+            onIncomingTurn?.(turn);
+            if (!turn.suppressed && speakVoice) {
+              onSpeak(turn.translated_text, turn.target_lang, turn.tts_wav_b64);
+            }
+          }
+        } catch {
+          // Ignore malformed websocket frames
+        }
+      };
+
+      let acc: Int16Array[] = [];
+      let lastFlush = performance.now();
+      proc.onaudioprocess = (evt) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const input = evt.inputBuffer.getChannelData(0);
+        const ratio = ctx.sampleRate / 16000;
+        const n = Math.floor(input.length / ratio);
+        const out = new Int16Array(n);
+        for (let i = 0; i < n; i += 1) {
+          const s = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)] || 0));
+          out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        acc.push(out);
+        const now = performance.now();
+        if (now - lastFlush >= 220) {
+          let total = 0;
+          for (const c of acc) total += c.length;
+          const merged = new Int16Array(total);
+          let off = 0;
+          for (const c of acc) {
+            merged.set(c, off);
+            off += c.length;
+          }
+          acc = [];
+          lastFlush = now;
+          const bytes = new Uint8Array(merged.buffer);
+          let bin = '';
+          for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+          ws.send(
+            JSON.stringify({
+              type: 'audio_chunk',
+              audio_b64: btoa(bin),
+              sample_rate: 16000,
+              encoding: 'pcm_s16le',
+              speaker,
+              formality,
+            }),
+          );
+        }
+      };
+
+      src.connect(proc);
+      proc.connect(zero);
+      zero.connect(ctx.destination);
+      setLiveVoiceActive(true);
+      setLiveVoiceStatus(`Streaming mic → Whisper (${asrBackend})… Speak naturally.`);
+    } catch (err) {
+      setLiveVoiceStatus(`Microphone failed: ${err instanceof Error ? err.message : String(err)}`);
+      stopLiveVoice();
+    }
+  };
 
   const toggleMicMeter = async () => {
     if (micActive) {
@@ -338,7 +541,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         type="button"
                         className="bc-chip"
                         style={{ padding: '2px 8px', fontSize: '11px' }}
-                        onClick={() => onSpeak(t.translated_text, t.target_lang)}
+                        onClick={() => onSpeak(t.translated_text, t.target_lang, t.tts_wav_b64)}
                       >
                         Play Voice
                       </button>
@@ -370,7 +573,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               if (!txt) return;
               setInputText('');
               void onRunTurn(txt, speaker).then((t) => {
-                if (!t.suppressed && speakVoice) onSpeak(t.translated_text, t.target_lang);
+                if (!t.suppressed && speakVoice) onSpeak(t.translated_text, t.target_lang, t.tts_wav_b64);
               });
             }}
           >
@@ -382,17 +585,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <option value="client">Client (auto DE/EN)</option>
               <option value="user">You (EN → DE)</option>
             </select>
+            <button
+              type="button"
+              className={`btn ${liveVoiceActive ? 'btn-accent' : ''}`}
+              onClick={() => void toggleLiveVoiceInput()}
+            >
+              <Mic size={14} aria-hidden="true" />
+              {liveVoiceActive ? 'Stop & Translate' : 'Speak Mic (Live)'}
+            </button>
             <input
               className="grow"
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Enter spoken phrase (e.g. Wann ist die Abnahme geplant?)"
+              placeholder="Or type spoken phrase (e.g. Wann ist die Abnahme geplant?)"
             />
             <button type="submit" className="btn btn-teal">
               Translate Turn
             </button>
           </form>
+          {(liveVoiceActive || liveVoiceStatus) && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px' }}>
+              <div className="meter-track" style={{ maxWidth: '180px' }}>
+                <div className="meter-fill" style={{ width: `${liveVoiceLevel}%` }} />
+              </div>
+              <span className="muted">{liveVoiceStatus}</span>
+            </div>
+          )}
         </section>
       )}
 
@@ -420,19 +639,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   const h = Math.max(8, Math.round((item.latency_ms / maxLatency) * 125));
                   const x = 18 + i * gap;
                   const y = 140 - h;
-                  const fill = item.direction.startsWith('DE') ? '#2dd4bf' : '#f2a541';
+                  const fill = item.direction.startsWith('DE') ? 'var(--teal)' : 'var(--accent)';
                   return (
                     <g key={`${item.turn_id}-${i}`}>
-                      <rect x={x} y={y} width={barW} height={h} rx="4" fill={fill} opacity="0.9" />
+                      <rect x={x} y={y} width={barW} height={h} rx="4" style={{ fill }} opacity="0.9" />
                       <title>{`${item.turn_id}: ${item.latency_ms}ms (${item.direction})`}</title>
                     </g>
                   );
                 })}
-                <line x1="12" y1="142" x2="448" y2="142" stroke="#283a5c" strokeWidth="1" />
-                <text x="16" y="160" fill="#98abc7" fontSize="10">
+                <line x1="12" y1="142" x2="448" y2="142" style={{ stroke: 'var(--border)' }} strokeWidth="1" />
+                <text x="16" y="160" style={{ fill: 'var(--muted)' }} fontSize="10">
                   Teal = DE→EN · Amber = EN→DE
                 </text>
-                <text x="360" y="160" fill="#98abc7" fontSize="10">
+                <text x="360" y="160" style={{ fill: 'var(--muted)' }} fontSize="10">
                   peak {maxLatency} ms
                 </text>
               </svg>
@@ -528,15 +747,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </section>
 
           <section className="card">
-            <h3 className="card-title">
-              <ShieldCheck size={16} aria-hidden="true" />
-              Chrome MV3 Extension Checklist (Meet &amp; Teams Web)
-            </h3>
+            <div className="card-hdr">
+              <h3 className="card-title">
+                <ShieldCheck size={16} aria-hidden="true" />
+                Chrome MV3 Extension (Google Meet &amp; MS Teams Web)
+              </h3>
+              <div className="pill-row">
+                {online && (
+                  <a
+                    className="btn btn-accent"
+                    href="/api/extension/download"
+                    download="live-interpreter-chrome-extension.zip"
+                  >
+                    <Download size={14} aria-hidden="true" />
+                    Download .zip
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText('C:\\Projects\\live-interpreter\\chrome-extension');
+                    setCopiedExtPath(true);
+                    window.setTimeout(() => setCopiedExtPath(false), 1800);
+                  }}
+                >
+                  {copiedExtPath ? 'Path Copied' : 'Copy Unpacked Path'}
+                </button>
+              </div>
+            </div>
+            <div className="pill-row">
+              <span className="pill ok">In-Call Floating HUD</span>
+              <span className="pill teal">Live CC Observer (Meet &amp; Teams)</span>
+              <span className="pill">WebRTC Virtual Mic + Side Panel</span>
+            </div>
             <ol className="muted" style={{ paddingLeft: '16px', display: 'grid', gap: '8px' }}>
-              <li>Open <code>chrome://extensions</code> and enable <strong>Developer mode</strong>.</li>
-              <li>Click <strong>Load unpacked</strong> and select <code>chrome-extension/</code>.</li>
-              <li>Open Google Meet or MS Teams Web, press <code>Alt+Shift+I</code> for Side Panel.</li>
-              <li>Click <strong>Capture Meeting Tab</strong> (routes DE audio to headphones) &amp; toggle <strong>WebRTC Mic: On</strong> when speaking EN→DE.</li>
+              <li>Open <code>chrome://extensions</code> in Chrome and enable <strong>Developer mode</strong> (top right).</li>
+              <li>Click <strong>Load unpacked</strong> and select <code>chrome-extension/</code> (or unzip the downloaded bundle first).</li>
+              <li>Join a call on <code>meet.google.com</code>, <code>teams.microsoft.com</code>, or <code>teams.live.com</code> — the floating Live Interpreter HUD appears automatically inside the meeting.</li>
+              <li>Turn on <strong>Captions (CC)</strong> in Meet or Teams to translate client German live, and use <strong>Click to Speak EN→DE</strong> + <strong>WebRTC Mic: Live</strong> (or press <code>Alt+Shift+I</code> for the full Side Panel + Tab Capture).</li>
             </ol>
           </section>
         </div>

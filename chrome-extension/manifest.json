@@ -1,8 +1,13 @@
 {
   "manifest_version": 3,
-  "name": "Live Interpreter — DE <-> EN Voice Bridge",
-  "version": "0.1.0",
-  "description": "Real-time bidirectional German <-> English interpreter for Microsoft Teams Web and Google Meet with Sie/Du formality, Denglisch glossary, and local DSGVO bridge.",
+  "name": "Live Interpreter — Meet & Teams DE <-> EN Bridge",
+  "version": "0.2.0",
+  "description": "Real-time bidirectional German <-> English interpreter for Google Meet and Microsoft Teams Web with live caption observation, floating HUD, Sie/Du formality, and WebRTC mic routing.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "permissions": [
     "sidePanel",
     "tabCapture",
@@ -12,12 +17,19 @@
   ],
   "host_permissions": [
     "http://127.0.0.1:8765/*",
+    "http://localhost:8765/*",
+    "https://meet.google.com/*",
     "https://teams.microsoft.com/*",
     "https://teams.live.com/*",
-    "https://meet.google.com/*"
+    "https://teams.cloud.microsoft/*"
   ],
   "action": {
-    "default_title": "Open Live Interpreter HUD"
+    "default_title": "Open Live Interpreter HUD",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   },
   "side_panel": {
     "default_path": "sidepanel.html"
@@ -29,13 +41,33 @@
   "content_scripts": [
     {
       "matches": [
+        "https://meet.google.com/*",
         "https://teams.microsoft.com/*",
         "https://teams.live.com/*",
-        "https://meet.google.com/*"
+        "https://teams.cloud.microsoft/*"
       ],
       "js": ["content_webrtc_mic.js"],
       "run_at": "document_start",
-      "world": "MAIN"
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://meet.google.com/*",
+        "https://teams.microsoft.com/*",
+        "https://teams.live.com/*",
+        "https://teams.cloud.microsoft/*"
+      ],
+      "js": ["content_bridge.js"],
+      "run_at": "document_idle",
+      "world": "ISOLATED",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/*.png", "mic_setup.html"],
+      "matches": ["<all_urls>"]
     }
   ],
   "commands": {

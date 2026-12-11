@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
+import time
+import zipfile
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
@@ -17,6 +22,7 @@ from .audio_pipeline import AudioEncoding, EnergyVadChunker, decode_audio_payloa
 from .backchannels import BACKCHANNELS
 from .config import Settings
 from .desktop_bridge import DesktopAudioBridge
+from .feedback import FeedbackStore
 from .pipeline import Formality, LangCode, LiveInterpreterEngine, SpeakerRole
 
 
@@ -51,6 +57,25 @@ class BackchannelRequest(BaseModel):
     formality: Formality | None = None
 
 
+class FeedbackRequest(BaseModel):
+    rating: Literal["up", "down"]
+    source_text: str = Field(..., min_length=1, max_length=2000)
+    translated_text: str = Field(default="", max_length=4000)
+    source_lang: LangCode = "de"
+    target_lang: LangCode = "en"
+    correction: str = Field(default="", max_length=4000)
+    note: str = Field(default="", max_length=1000)
+    provider: str = Field(default="", max_length=200)
+    latency_ms: float = 0.0
+    stage_latencies: dict[str, float] | None = None
+    input_mode: Literal["text", "sample", "mic"] = "text"
+
+
+class TtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=600)
+    lang: LangCode = "en"
+
+
 class PrivacyModeRequest(BaseModel):
     privacy_mode: Literal["local-only", "eu-cloud"]
 
@@ -60,13 +85,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     engine = LiveInterpreterEngine(settings=cfg)
     bridge = DesktopAudioBridge(engine)
 
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):  # type: ignore[no-untyped-def]
+        # Load speech recognition + voice in the background so the first sentence is not slow.
+        warm = [
+            asyncio.create_task(asyncio.to_thread(engine.tts.warm_up)),
+            asyncio.create_task(asyncio.to_thread(engine.asr.warm_up)),
+        ]
+        yield
+        for task in warm:
+            task.cancel()
+
     app = FastAPI(
+        lifespan=lifespan,
         title="Live Interpreter Bridge",
         version="0.1.0",
         description="Real-time bidirectional DE<->EN interpreter for Chrome & MS Teams Desktop",
     )
     app.state.engine = engine
     app.state.bridge = bridge
+    feedback = FeedbackStore(cfg.data_dir)
+    engine.corrections = feedback
+    app.state.feedback = feedback
 
     app.add_middleware(
         CORSMiddleware,
@@ -124,8 +164,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"phrases": [asdict(p) for p in BACKCHANNELS]}
 
     @app.post("/api/backchannel")
-    def fire_backchannel(req: BackchannelRequest) -> dict[str, object]:
-        turn = engine.trigger_backchannel(phrase_id=req.phrase_id, formality=req.formality)
+    async def fire_backchannel(req: BackchannelRequest) -> dict[str, object]:
+        turn = await engine.trigger_backchannel_spoken(phrase_id=req.phrase_id, formality=req.formality)
         if turn is None:
             raise HTTPException(status_code=404, detail="Backchannel phrase not found")
         return asdict(turn)
@@ -161,6 +201,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             is_echo_flagged=req.is_echo_flagged,
         )
         return asdict(turn)
+
+    @app.post("/api/tts")
+    async def speak(req: TtsRequest) -> dict[str, object]:
+        """Synthesize one sentence on demand (used by the Play button in the live test)."""
+        t0 = time.perf_counter()
+        out = await engine.tts.synthesize(req.text, req.lang)
+        return {
+            "audio_b64": out.audio_b64,
+            "mime_type": out.mime_type,
+            "tts_provider": out.provider,
+            "tts_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    @app.get("/api/feedback")
+    def list_feedback() -> dict[str, object]:
+        return {"entries": [asdict(r) for r in feedback.list()], "storage": str(feedback.path)}
+
+    @app.post("/api/feedback")
+    def add_feedback(req: FeedbackRequest) -> dict[str, object]:
+        rec = feedback.add(**req.model_dump())
+        return {"entry": asdict(rec)}
+
+    @app.delete("/api/feedback/{record_id}")
+    def delete_feedback(record_id: str) -> dict[str, object]:
+        if not feedback.delete(record_id):
+            raise HTTPException(status_code=404, detail="Feedback entry not found")
+        return {"deleted": record_id}
+
+    @app.post("/api/feedback/{record_id}/glossary")
+    def feedback_to_glossary(record_id: str, req: GlossaryUpsertRequest) -> dict[str, object]:
+        """Turn a reviewed try into a glossary term and remember that it was promoted."""
+        try:
+            entry = engine.glossary.upsert(de=req.de, en=req.en, category=req.category, keep_exact=req.keep_exact)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rec = feedback.mark_glossary_added(record_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Feedback entry not found")
+        return {"entry": asdict(entry), "feedback": asdict(rec)}
 
     @app.get("/api/bridge/status")
     def bridge_status() -> dict[str, object]:
@@ -274,7 +353,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
                         await websocket.send_json({"type": "turn", "turn": asdict(turn)})
                 elif kind == "backchannel":
-                    turn = engine.trigger_backchannel(
+                    turn = await engine.trigger_backchannel_spoken(
                         phrase_id=str(msg.get("phrase_id", "")),
                         formality=msg.get("formality"),
                     )
@@ -303,6 +382,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pass
         finally:
             engine.metrics.active_sessions.dec()
+
+    @app.get("/api/extension/download")
+    def download_extension() -> Response:
+        root = Path(__file__).resolve().parents[2]
+        ext_dir = root / "chrome-extension"
+        if not ext_dir.is_dir():
+            raise HTTPException(status_code=404, detail="Chrome extension directory not found")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for path in sorted(ext_dir.rglob("*")):
+                if path.is_file() and path.name != ".DS_Store":
+                    zf.write(path, path.relative_to(ext_dir))
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="live-interpreter-chrome-extension.zip"'},
+        )
 
     web_dist = Path(__file__).resolve().parents[2] / "web" / "dist"
     if web_dist.is_dir():
