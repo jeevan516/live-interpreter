@@ -56,6 +56,7 @@ export async function openMic(onLevel: (level: number) => void): Promise<MicSess
   const Ctx: typeof AudioContext =
     window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new Ctx();
+  if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
   const source = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(4096, 1, 1);
   const mute = ctx.createGain();

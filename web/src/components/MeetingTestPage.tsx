@@ -172,7 +172,7 @@ export function MeetingTestPage(props: Props) {
               <>
                 <p>In a terminal in the project folder:</p>
                 <CopyLine text={SERVER_CMD} />
-                <p>The first start downloads about 150 MB of local models once. Then reload this page.</p>
+                <p>The first start downloads the local models once (a few hundred MB). Then reload this page.</p>
               </>
             )}
             {serverOk && (
@@ -210,7 +210,7 @@ export function MeetingTestPage(props: Props) {
             </Step>
           )}
 
-          <Step n={4} tone={meetDone ? 'ok' : 'todo'} title="Open a test meeting (alone is fine)">
+          <Step n={nonDefaultHost ? 4 : 3} tone={meetDone ? 'ok' : 'todo'} title="Open a test meeting (alone is fine)">
             <p className="pill-row">
               <a className="btn btn-sm" href="https://meet.google.com/new" target="_blank" rel="noopener noreferrer">
                 <ExternalLink size={13} aria-hidden="true" /> Start a Google Meet
@@ -225,7 +225,7 @@ export function MeetingTestPage(props: Props) {
             </label>
           </Step>
 
-          <Step n={5} tone={capDone ? 'ok' : 'todo'} title="Open the side panel and start capturing">
+          <Step n={nonDefaultHost ? 5 : 4} tone={capDone ? 'ok' : 'todo'} title="Open the side panel and start capturing">
             <p>
               On the meeting tab click the <strong>Live Interpreter</strong> icon, then press{' '}
               <strong>Capture Meeting Tab</strong>. The dot at the top turns green and the <em>Call audio level</em> bar moves
@@ -236,7 +236,7 @@ export function MeetingTestPage(props: Props) {
             </label>
           </Step>
 
-          <Step n={6} tone="todo" title="Hear German, read English (rehearsal)">
+          <Step n={nonDefaultHost ? 6 : 5} tone="todo" title="Hear German, read English (rehearsal)">
             <p>
               <strong>Option A, only this PC:</strong> stay on <em>this</em> tab, open the side panel, press{' '}
               <strong>Capture Meeting Tab</strong> here, then play a German sentence below. The tab capture hears it like a
@@ -271,10 +271,10 @@ export function MeetingTestPage(props: Props) {
             </p>
           </Step>
 
-          <Step n={7} tone="todo" title="Answer in English">
+          <Step n={nonDefaultHost ? 7 : 6} tone="todo" title="Answer in English">
             <p>
               Turn on <strong>WebRTC Mic: On</strong> in the side panel, then hold <strong>Hold and speak English</strong>. Other
-              people in the meeting should hear your sentence in German (use your phone from step 6B to check).
+              people in the meeting should hear your sentence in German (use your phone from option B above to check).
             </p>
           </Step>
         </ol>
