@@ -2,6 +2,7 @@ let activeStream = null;
 let audioCtx = null;
 let analyser = null;
 let processorNode = null;
+let silentSink = null;
 let levelTimer = null;
 let pcmAccumulator = [];
 let lastFlushAt = 0;
@@ -60,6 +61,8 @@ async function startCapture(streamId) {
   analyser.fftSize = 512;
 
   processorNode = audioCtx.createScriptProcessor(2048, 1, 1);
+  silentSink = audioCtx.createGain();
+  silentSink.gain.value = 0;
   pcmAccumulator = [];
   lastFlushAt = performance.now();
 
@@ -67,7 +70,7 @@ async function startCapture(streamId) {
     const input = evt.inputBuffer.getChannelData(0);
     pcmAccumulator.push(downsampleTo16kInt16(input, audioCtx.sampleRate));
     const now = performance.now();
-    if (now - lastFlushAt >= 180) {
+    if (now - lastFlushAt >= 220) {
       const audioB64 = int16ToBase64(pcmAccumulator);
       pcmAccumulator = [];
       lastFlushAt = now;
@@ -79,10 +82,11 @@ async function startCapture(streamId) {
     }
   };
 
-  // Pass-through to user headphones while capturing downsampled PCM cleanly
+  // Single-pass playback to headphones while processor feeds backend through muted sink
   source.connect(analyser);
   source.connect(processorNode);
-  processorNode.connect(audioCtx.destination);
+  processorNode.connect(silentSink);
+  silentSink.connect(audioCtx.destination);
   source.connect(audioCtx.destination);
 
   const data = new Uint8Array(analyser.frequencyBinCount);
@@ -105,6 +109,10 @@ function stopCapture() {
     processorNode.disconnect();
     processorNode.onaudioprocess = null;
     processorNode = null;
+  }
+  if (silentSink) {
+    silentSink.disconnect();
+    silentSink = null;
   }
   pcmAccumulator = [];
   if (activeStream) {

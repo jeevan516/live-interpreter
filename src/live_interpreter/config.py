@@ -16,9 +16,9 @@ class Settings(BaseSettings):
     interpreter_privacy_mode: Literal["local-only", "eu-cloud"] = Field(default="local-only")
     interpreter_formality: Literal["sie", "du"] = Field(default="sie")
 
-    whisper_model_size: Literal["tiny", "base", "small"] = Field(default="small")
+    whisper_model_size: Literal["tiny", "base", "small"] = Field(default="base")
     asr_provider: Literal["auto", "faster_whisper", "openai_compat", "fallback"] = Field(default="auto")
-    tts_provider: Literal["auto", "piper", "edge_tts", "tone_cue"] = Field(default="auto")
+    tts_provider: Literal["auto", "piper", "sapi", "edge_tts", "tone_cue"] = Field(default="auto")
     piper_model_path: str = Field(default="")
 
     vad_rms_threshold: float = Field(default=0.012, ge=0.001, le=0.5)
@@ -32,7 +32,11 @@ class Settings(BaseSettings):
     llm_model: str = Field(default="llama-3.3-70b-versatile")
 
     allowed_origins: str = Field(
-        default=("http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:8765,http://localhost:8765")
+        default=(
+            "http://127.0.0.1:5173,http://localhost:5173,"
+            "http://127.0.0.1:5174,http://localhost:5174,"
+            "http://127.0.0.1:8765,http://localhost:8765"
+        )
     )
 
     @property

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import zipfile
 from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
@@ -124,8 +126,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"phrases": [asdict(p) for p in BACKCHANNELS]}
 
     @app.post("/api/backchannel")
-    def fire_backchannel(req: BackchannelRequest) -> dict[str, object]:
-        turn = engine.trigger_backchannel(phrase_id=req.phrase_id, formality=req.formality)
+    async def fire_backchannel(req: BackchannelRequest) -> dict[str, object]:
+        turn = await engine.trigger_backchannel_spoken(phrase_id=req.phrase_id, formality=req.formality)
         if turn is None:
             raise HTTPException(status_code=404, detail="Backchannel phrase not found")
         return asdict(turn)
@@ -274,7 +276,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
                         await websocket.send_json({"type": "turn", "turn": asdict(turn)})
                 elif kind == "backchannel":
-                    turn = engine.trigger_backchannel(
+                    turn = await engine.trigger_backchannel_spoken(
                         phrase_id=str(msg.get("phrase_id", "")),
                         formality=msg.get("formality"),
                     )
@@ -303,6 +305,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pass
         finally:
             engine.metrics.active_sessions.dec()
+
+    @app.get("/api/extension/download")
+    def download_extension() -> Response:
+        root = Path(__file__).resolve().parents[2]
+        ext_dir = root / "chrome-extension"
+        if not ext_dir.is_dir():
+            raise HTTPException(status_code=404, detail="Chrome extension directory not found")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for path in sorted(ext_dir.rglob("*")):
+                if path.is_file() and path.name != ".DS_Store":
+                    zf.write(path, path.relative_to(ext_dir))
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="live-interpreter-chrome-extension.zip"'},
+        )
 
     web_dist = Path(__file__).resolve().parents[2] / "web" / "dist"
     if web_dist.is_dir():

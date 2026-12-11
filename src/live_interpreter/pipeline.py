@@ -434,7 +434,10 @@ class LiveInterpreterEngine:
         ).inc()
         self.metrics.turn_latency_ms.observe(latency_ms)
 
-        audio_b64 = synthesize_confirmation_wav_b64(target_lang) if include_audio_cue else None
+        audio_b64: str | None = None
+        if include_audio_cue:
+            tts_out = await self.tts.synthesize(translated, target_lang)
+            audio_b64 = tts_out.audio_b64
         glossary_applied = [{"de": m.de, "en": m.en, "category": m.category} for m in matches]
 
         turn = InterpretationTurn(
@@ -582,6 +585,35 @@ class LiveInterpreterEngine:
                 self.transcript.append(turn)
                 return turn
         return None
+
+    async def trigger_backchannel_spoken(
+        self, phrase_id: str, formality: Formality | None = None
+    ) -> InterpretationTurn | None:
+        turn = self.trigger_backchannel(phrase_id=phrase_id, formality=formality)
+        if turn is None:
+            return None
+        tts_out = await self.tts.synthesize(turn.translated_text, "de")
+        if tts_out.audio_b64:
+            spoken = InterpretationTurn(
+                turn_id=turn.turn_id,
+                speaker=turn.speaker,
+                source_lang=turn.source_lang,
+                target_lang=turn.target_lang,
+                source_text=turn.source_text,
+                translated_text=turn.translated_text,
+                formality=turn.formality,
+                detection_confidence=turn.detection_confidence,
+                is_mixed_denglisch=turn.is_mixed_denglisch,
+                provider=f"{turn.provider}+{tts_out.provider}",
+                latency_ms=turn.latency_ms,
+                glossary_applied=turn.glossary_applied,
+                tts_wav_b64=tts_out.audio_b64,
+                timestamp_epoch=turn.timestamp_epoch,
+            )
+            if self.transcript and self.transcript[-1].turn_id == turn.turn_id:
+                self.transcript[-1] = spoken
+            return spoken
+        return turn
 
     def summarize_session(self) -> dict[str, object]:
         active_turns = [t for t in self.transcript if not t.suppressed]

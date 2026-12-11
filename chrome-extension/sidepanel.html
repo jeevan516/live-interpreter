@@ -11,7 +11,7 @@
       <div class="title-row">
         <span class="badge-live" id="ws-dot"></span>
         <h1>Live Interpreter</h1>
-        <span class="chip">DE ↔ EN</span>
+        <span class="chip">Meet &amp; Teams</span>
       </div>
       <div class="sub" id="ws-status">Connecting to 127.0.0.1:8765…</div>
     </header>
@@ -29,16 +29,23 @@
           <button id="btn-sie" class="seg-btn active" type="button">Sie (Client)</button>
           <button id="btn-du" class="seg-btn" type="button">Du (Team)</button>
         </div>
+        <button id="btn-captions-toggle" class="btn btn-sm" type="button" aria-pressed="true">
+          Captions: Auto
+        </button>
         <label class="voice-toggle">
           <input id="chk-speak" type="checkbox" checked />
-          <span>Voice Out</span>
+          <span>Voice</span>
         </label>
       </div>
 
       <div class="meter-row">
         <span>Tab Audio</span>
         <div class="meter-track"><div id="tab-meter-fill" class="meter-fill"></div></div>
+        <button id="btn-mic-setup" class="btn btn-sm" type="button" title="Grant extension mic permission">
+          Mic Setup
+        </button>
       </div>
+      <div id="sp-alert" class="alert" hidden></div>
     </section>
 
     <section class="backchannels">

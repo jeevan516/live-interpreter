@@ -93,3 +93,25 @@ def test_cors_blocks_untrusted_origins() -> None:
 
     ok = client.get("/health", headers={"Origin": "http://127.0.0.1:5173"})
     assert ok.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+
+
+def test_download_chrome_extension_zip() -> None:
+    import io
+    import json
+    import zipfile
+
+    client = TestClient(create_app())
+    resp = client.get("/api/extension/download")
+    assert resp.status_code == 200
+    assert resp.headers.get("content-type") == "application/zip"
+
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+        names = set(zf.namelist())
+        assert "manifest.json" in names
+        assert "background.js" in names
+        assert "content_bridge.js" in names
+        assert "content_webrtc_mic.js" in names
+        assert "sidepanel.js" in names
+        assert "icons/icon128.png" in names
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert manifest["manifest_version"] == 3

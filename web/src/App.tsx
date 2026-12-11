@@ -102,8 +102,26 @@ export default function App() {
     })();
   }, []);
 
-  const speakUtterance = (text: string, lang: 'de' | 'en') => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  const speakUtterance = (text: string, lang: 'de' | 'en', wavB64?: string | null) => {
+    if (typeof window === 'undefined') return;
+    if (wavB64) {
+      try {
+        const audio = new Audio(`data:audio/wav;base64,${wavB64}`);
+        audio.play().catch(() => {
+          if ('speechSynthesis' in window) {
+            const u = new SpeechSynthesisUtterance(text);
+            u.lang = lang === 'de' ? 'de-DE' : 'en-US';
+            u.rate = 1.04;
+            window.speechSynthesis.cancel();
+            window.speechSynthesis.speak(u);
+          }
+        });
+        return;
+      } catch {
+        // Fall through to browser speechSynthesis
+      }
+    }
+    if (!('speechSynthesis' in window)) return;
     const u = new SpeechSynthesisUtterance(text);
     u.lang = lang === 'de' ? 'de-DE' : 'en-US';
     u.rate = 1.04;
@@ -327,6 +345,10 @@ export default function App() {
             simulating={simulating}
             onSimulateCall={handleSimulateCall}
             onRunTurn={(text, spk) => runTurn(text, spk)}
+            onIncomingTurn={(t) => {
+              setTurns((prev) => [...prev, t]);
+              void refreshAnalytics();
+            }}
             onTriggerEchoTest={async () => {
               await runTurn('Echo self-feedback frame', 'client', true);
             }}

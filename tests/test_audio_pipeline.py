@@ -79,7 +79,7 @@ def test_dsgvo_local_only_never_enables_cloud_asr() -> None:
 
 
 def test_rest_audio_interpret_and_websocket_pcm_streaming() -> None:
-    client = TestClient(create_app())
+    client = TestClient(create_app(Settings(asr_provider="fallback", tts_provider="tone_cue")))
 
     health = client.get("/health").json()
     assert "asr_backend" in health

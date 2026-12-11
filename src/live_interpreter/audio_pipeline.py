@@ -7,9 +7,11 @@ import base64
 import binascii
 import io
 import math
+import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import wave
 from dataclasses import dataclass, field
@@ -310,7 +312,7 @@ class AsrRouter:
 
 
 class TtsRouter:
-    """Pluggable speech synthesis chain: Piper local binary -> optional edge-tts -> WAV cue fallback."""
+    """Pluggable speech synthesis chain: Piper local binary -> Windows SAPI -> WAV cue fallback."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -318,22 +320,85 @@ class TtsRouter:
     def available_backend(self) -> str:
         if self.settings.tts_provider in ("auto", "piper") and self._has_piper():
             return "piper-local"
+        if self.settings.tts_provider in ("auto", "sapi") and self._has_windows_sapi():
+            return "windows-sapi"
         return "wav-cue+browser-neural"
 
     def _has_piper(self) -> bool:
         return bool(self.settings.piper_model_path) and shutil.which("piper") is not None
 
+    def _has_windows_sapi(self) -> bool:
+        return sys.platform == "win32" and shutil.which("powershell") is not None
+
     async def synthesize(self, text: str, lang: LangCode) -> TtsAudioOutput:
+        if not text.strip():
+            return TtsAudioOutput(
+                audio_b64=synthesize_confirmation_wav_b64(lang),
+                mime_type="audio/wav",
+                provider="wav-cue",
+            )
         if self.settings.tts_provider in ("auto", "piper") and self._has_piper():
             wav_b64 = await asyncio.to_thread(self._run_piper, text)
             if wav_b64:
                 return TtsAudioOutput(audio_b64=wav_b64, mime_type="audio/wav", provider="piper-local")
+
+        if self.settings.tts_provider in ("auto", "sapi") and self._has_windows_sapi():
+            wav_b64 = await asyncio.to_thread(self._run_windows_sapi, text, lang)
+            if wav_b64:
+                return TtsAudioOutput(audio_b64=wav_b64, mime_type="audio/wav", provider="windows-sapi")
 
         return TtsAudioOutput(
             audio_b64=synthesize_confirmation_wav_b64(lang),
             mime_type="audio/wav",
             provider="wav-cue",
         )
+
+    def _run_windows_sapi(self, text: str, lang: LangCode) -> str | None:
+        ps_bin = shutil.which("powershell")
+        if not ps_bin:
+            return None
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            out_path = Path(tmp.name)
+        culture_prefix = "de" if lang == "de" else "en"
+        # Pass text & paths via environment variables to avoid shell interpolation.
+        ps_script = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            "$pref = $env:LIVE_TTS_CULTURE; "
+            "$v = $s.GetInstalledVoices() | Where-Object { "
+            "$_.Enabled -and $_.VoiceInfo.Culture.Name.StartsWith($pref) "
+            "} | Select-Object -First 1; "
+            "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
+            "$s.Rate = 1; "
+            "$bits = [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen; "
+            "$chan = [System.Speech.AudioFormat.AudioChannel]::Mono; "
+            "$fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, $bits, $chan); "
+            "$s.SetOutputToWaveFile($env:LIVE_TTS_OUT, $fmt); "
+            "$s.Speak($env:LIVE_TTS_TEXT); "
+            "$s.SetOutputToNull(); "
+            "$s.Dispose()"
+        )
+        env = dict(os.environ)
+        env["LIVE_TTS_TEXT"] = text[:600]
+        env["LIVE_TTS_CULTURE"] = culture_prefix
+        env["LIVE_TTS_OUT"] = str(out_path)
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [ps_bin, "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                env=env,
+                capture_output=True,
+                timeout=8,
+                check=False,
+            )
+            if proc.returncode == 0 and out_path.is_file():
+                raw = out_path.read_bytes()
+                if len(raw) > 44:
+                    return base64.b64encode(raw).decode("ascii")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        finally:
+            out_path.unlink(missing_ok=True)
+        return None
 
     def _run_piper(self, text: str) -> str | None:
         piper_bin = shutil.which("piper")
