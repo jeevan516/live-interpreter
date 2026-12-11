@@ -233,6 +233,17 @@ class AsrRouter:
             self._whisper_model = None
         return self._whisper_model
 
+    def warm_up(self) -> None:
+        """Load the Whisper model and run one tiny dummy pass so the first real sentence is not slow."""
+        model = self._load_faster_whisper()
+        if model is None:
+            return
+        try:
+            silence = DecodedAudio(pcm_s16le=b"\x00\x00" * 8000, sample_rate=16000, duration_ms=500.0, rms=0.0)
+            self._transcribe_faster_whisper(model, silence, "en")
+        except Exception:  # noqa: S110 - warm-up is best effort
+            pass
+
     def available_backend(self) -> str:
         if self._load_faster_whisper() is not None:
             return f"faster-whisper:{self.settings.whisper_model_size}"

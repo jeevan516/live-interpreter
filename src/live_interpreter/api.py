@@ -87,10 +87,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):  # type: ignore[no-untyped-def]
-        # Load the speech voice in the background so the first spoken answer is not slow.
-        warm = asyncio.create_task(asyncio.to_thread(engine.tts.warm_up))
+        # Load speech recognition + voice in the background so the first sentence is not slow.
+        warm = [
+            asyncio.create_task(asyncio.to_thread(engine.tts.warm_up)),
+            asyncio.create_task(asyncio.to_thread(engine.asr.warm_up)),
+        ]
         yield
-        warm.cancel()
+        for task in warm:
+            task.cancel()
 
     app = FastAPI(
         lifespan=lifespan,

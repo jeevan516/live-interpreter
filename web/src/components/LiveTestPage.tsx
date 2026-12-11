@@ -340,8 +340,11 @@ export function LiveTestPage(props: Props) {
   }, [micState, toggleMode, recording, busy]);
 
   const detected = turn && !turn.suppressed ? `${LANG_NAME[turn.source_lang]} → ${LANG_NAME[turn.target_lang]}` : null;
+  const totalMs = turn
+    ? Math.max(turn.latency_ms, Object.values(turn.stage_latencies ?? {}).reduce((a, b) => a + b, 0))
+    : 0;
   const maxStage = turn
-    ? Math.max(1, turn.latency_ms, ...Object.values(turn.stage_latencies ?? {}))
+    ? Math.max(1, totalMs, ...Object.values(turn.stage_latencies ?? {}))
     : 1;
 
   return (
@@ -763,7 +766,7 @@ export function LiveTestPage(props: Props) {
                         <span className="lat-bar" aria-hidden="true">
                           <span style={{ width: '100%' }} />
                         </span>
-                        <span className="lat-val">{Math.round(turn.latency_ms)} ms</span>
+                        <span className="lat-val">{Math.round(totalMs)} ms</span>
                       </li>
                     </ul>
                   ) : (
