@@ -8,6 +8,7 @@ interface Props {
   asrBackend: string;
   ttsBackend: string;
   onTryLive: () => void;
+  onMeetingTest: () => void;
   onOpenDashboard: () => void;
 }
 
@@ -15,7 +16,7 @@ type Route = 'chrome' | 'teams';
 
 const GLOSSARY_ORDER: JargonKey[] = ['localOnly', 'register', 'echoGate', 'backchannels', 'denglisch', 'glossary'];
 
-export function HomePage({ online, hosted, asrBackend, ttsBackend, onTryLive, onOpenDashboard }: Props) {
+export function HomePage({ online, hosted, asrBackend, ttsBackend, onTryLive, onMeetingTest, onOpenDashboard }: Props) {
   const [route, setRoute] = useState<Route>('chrome');
   const serverOk = online && !hosted;
 
@@ -36,8 +37,8 @@ export function HomePage({ online, hosted, asrBackend, ttsBackend, onTryLive, on
               <Mic size={19} aria-hidden="true" /> Try it live
               <ArrowRight size={17} aria-hidden="true" />
             </button>
-            <button type="button" className="btn btn-lg" onClick={() => document.getElementById('setup')?.scrollIntoView({ behavior: 'smooth' })}>
-              Set it up for a real call
+            <button type="button" className="btn btn-lg" onClick={onMeetingTest}>
+              Test it in a real meeting
             </button>
           </div>
           <p className="muted">

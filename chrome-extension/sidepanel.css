@@ -127,3 +127,7 @@ select, input {
 }
 input { flex: 1; min-width: 0; }
 .btn-send { background: var(--teal); color: #0b1320; border-color: transparent; }
+
+.server-cfg { padding: 6px 14px; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+.server-cfg summary { cursor: pointer; }
+.server-cfg .row { margin-top: 6px; }

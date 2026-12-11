@@ -560,3 +560,24 @@ a.btn { text-decoration: none; }
 .status-cell.idle .status-dot { background: var(--muted); }
 .cmd { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 720px) { .topbar { position: static; } }
+
+/* ===== Meeting test checklist ===== */
+.meeting-page { display: flex; flex-direction: column; gap: 24px; }
+.meeting-page .seg { margin-top: 12px; flex-wrap: wrap; }
+.check-list { list-style: none; display: flex; flex-direction: column; gap: 12px; }
+.check-step { display: flex; gap: 14px; padding: 16px 18px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.check-step.ok { border-color: color-mix(in srgb, var(--green) 55%, var(--border)); }
+.check-step.warn { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+.check-badge { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0; font-weight: 800; font-size: 13px; background: var(--surface-2); border: 1px solid var(--border-strong); }
+.check-step.ok .check-badge { background: var(--green); color: var(--bg); border-color: transparent; }
+.check-step.warn .check-badge { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.check-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1; }
+.check-body h4 { font-size: 16px; }
+.check-body p { font-size: 14px; }
+.mini-steps { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.copy-line { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.copy-line .cmd { margin: 0; display: inline-block; }
+.trouble { display: flex; flex-direction: column; gap: 8px; }
+.trouble details { border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; background: var(--bg-2); }
+.trouble summary { cursor: pointer; font-weight: 700; }
+.trouble p { margin-top: 8px; font-size: 14px; color: var(--muted); }

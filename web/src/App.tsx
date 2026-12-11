@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, BarChart3, Home, Languages, LayoutGrid, Mic, ShieldCheck } from 'lucide-react';
+import { Activity, BarChart3, Home, Languages, LayoutGrid, Mic, ShieldCheck, Users } from 'lucide-react';
 import {
   deleteGlossary,
   fetchAnalytics,
@@ -28,6 +28,7 @@ import {
 } from './api';
 import { DashboardView } from './components/DashboardView';
 import { HomePage } from './components/HomePage';
+import { MeetingTestPage } from './components/MeetingTestPage';
 import { LandingPage } from './components/LandingPage';
 import { LiveTestPage } from './components/LiveTestPage';
 import { ThemeToggle, useTheme } from './components/ui';
@@ -39,13 +40,14 @@ import {
   simulateLocalInterpretation,
 } from './localFallback';
 
-type ViewMode = 'home' | 'live' | 'landing' | 'dashboard';
+type ViewMode = 'home' | 'live' | 'meeting' | 'landing' | 'dashboard';
 
-const VIEW_HASH: Record<ViewMode, string> = { home: '', live: '#live', landing: '#how', dashboard: '#dashboard' };
+const VIEW_HASH: Record<ViewMode, string> = { home: '', live: '#live', meeting: '#meeting', landing: '#how', dashboard: '#dashboard' };
 
 function viewFromHash(): ViewMode {
   const h = typeof window === 'undefined' ? '' : window.location.hash;
   if (h === '#live') return 'live';
+  if (h === '#meeting') return 'meeting';
   if (h === '#how') return 'landing';
   if (h === '#dashboard') return 'dashboard';
   return 'home';
@@ -84,6 +86,7 @@ export default function App() {
   const [bridgeStatus, setBridgeStatus] = useState<DesktopBridgeStatus | null>(null);
   const [asrBackend, setAsrBackend] = useState('local-vad-fallback');
   const [ttsBackend, setTtsBackend] = useState('wav-cue+browser-neural');
+  const [mtBackend, setMtBackend] = useState('rules');
   const [summaryMd, setSummaryMd] = useState('');
   const [simulating, setSimulating] = useState(false);
 
@@ -106,6 +109,7 @@ export default function App() {
       setFormality(h.default_formality);
       if (h.asr_backend) setAsrBackend(h.asr_backend);
       if (h.tts_backend) setTtsBackend(h.tts_backend);
+      if (h.mt_backend) setMtBackend(h.mt_backend);
       const [gl, bc, dev, an] = await Promise.all([
         fetchGlossary(),
         fetchBackchannels(),
@@ -322,6 +326,10 @@ export default function App() {
             <Home size={14} aria-hidden="true" />
             Start
           </button>
+          <button type="button" className={`nav-tab ${view === 'meeting' ? 'active' : ''}`} aria-current={view === 'meeting' ? 'page' : undefined} onClick={() => setView('meeting')}>
+            <Users size={14} aria-hidden="true" />
+            Test in a meeting
+          </button>
           <button type="button" className={`nav-tab ${view === 'landing' ? 'active' : ''}`} aria-current={view === 'landing' ? 'page' : undefined} onClick={() => setView('landing')}>
             <LayoutGrid size={14} aria-hidden="true" />
             How it works
@@ -358,7 +366,20 @@ export default function App() {
             asrBackend={asrBackend}
             ttsBackend={ttsBackend}
             onTryLive={() => setView('live')}
+            onMeetingTest={() => setView('meeting')}
             onOpenDashboard={() => setView('dashboard')}
+          />
+        ) : view === 'meeting' ? (
+          <MeetingTestPage
+            online={online}
+            hosted={HOSTED}
+            asrBackend={asrBackend}
+            mtBackend={mtBackend}
+            devices={devices}
+            bridgeStatus={bridgeStatus}
+            onDevices={setDevices}
+            onBridge={setBridgeStatus}
+            onTryLive={() => setView('live')}
           />
         ) : view === 'live' ? (
           <LiveTestPage
@@ -367,6 +388,8 @@ export default function App() {
             privacyMode={privacyMode}
             asrBackend={asrBackend}
             ttsBackend={ttsBackend}
+            mtBackend={mtBackend}
+            onMeetingTest={() => setView('meeting')}
             formality={formality}
             setFormality={setFormality}
             glossary={glossary}

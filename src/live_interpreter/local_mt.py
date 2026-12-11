@@ -47,7 +47,6 @@ _DU_SWAPS: list[tuple[str, str]] = [
     (r"\bSie können\b", "du kannst"),
     (r"\bSie haben\b", "du hast"),
     (r"\bSie sind\b", "du bist"),
-    (r"\bSie\b", "du"),
 ]
 
 

@@ -1,4 +1,5 @@
-const BRIDGE_WS_URL = "ws://127.0.0.1:8765/ws/interpret";
+let BRIDGE_HOST = "127.0.0.1:8765";
+const bridgeWsUrl = () => `ws://${BRIDGE_HOST}/ws/interpret`;
 
 let ws = null;
 let formality = "sie";
@@ -127,15 +128,15 @@ function appendTurn(turn) {
 
 function connectWs() {
   if (ws && ws.readyState === WebSocket.OPEN) return;
-  ws = new WebSocket(BRIDGE_WS_URL);
+  ws = new WebSocket(bridgeWsUrl());
   ws.onopen = () => {
     el("ws-dot").classList.add("ok");
-    el("ws-status").textContent = "Connected · Local Bridge (127.0.0.1:8765)";
+    el("ws-status").textContent = `Connected · Local Bridge (${BRIDGE_HOST})`;
     chrome.runtime.sendMessage({ type: "SET_STATE", patch: { bridgeOnline: true } }).catch(() => {});
   };
   ws.onclose = () => {
     el("ws-dot").classList.remove("ok");
-    el("ws-status").textContent = "Offline Fallback Active · Retrying :8765…";
+    el("ws-status").textContent = `Server not found at ${BRIDGE_HOST}. Retrying…`;
     chrome.runtime.sendMessage({ type: "SET_STATE", patch: { bridgeOnline: false } }).catch(() => {});
     setTimeout(connectWs, 3000);
   };
@@ -355,7 +356,24 @@ chrome.runtime.onMessage.addListener((msg) => {
 document.addEventListener("DOMContentLoaded", () => {
   setupBackchannels();
   setupPtt();
-  connectWs();
+  chrome.storage.local.get("bridgeHost").then((r) => {
+    if (r.bridgeHost) BRIDGE_HOST = r.bridgeHost;
+    const input = el("server-host");
+    if (input) input.value = BRIDGE_HOST;
+    connectWs();
+  }).catch(() => connectWs());
+  el("btn-save-host")?.addEventListener("click", () => {
+    const v = (el("server-host").value || "").trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    if (!/^(127\.0\.0\.1|localhost):\d{2,5}$/.test(v)) {
+      showAlert("Use the form 127.0.0.1:8765 (this computer only).");
+      return;
+    }
+    BRIDGE_HOST = v;
+    chrome.storage.local.set({ bridgeHost: v });
+    if (ws) ws.close();
+    showAlert("");
+  });
+  
 
   chrome.runtime.sendMessage({ type: "GET_STATE" }, (res) => {
     if (res?.ok && res.state) syncUiFromState(res.state);

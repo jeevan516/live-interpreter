@@ -52,6 +52,8 @@ interface Props {
   privacyMode: PrivacyMode;
   asrBackend: string;
   ttsBackend: string;
+  mtBackend: string;
+  onMeetingTest: () => void;
   formality: Formality;
   setFormality: (f: Formality) => void;
   glossary: GlossaryEntry[];
@@ -71,6 +73,7 @@ const STAGES: { key: string; label: string }[] = [
 function providerLabel(provider: string): string {
   if (provider.includes('your-correction')) return 'your saved correction';
   if (provider.includes('browser-demo-engine')) return 'browser demo (small phrase list)';
+  if (provider.includes('local-mt')) return 'local neural model (opus-mt)';
   if (provider.includes('offline-glossary')) return 'built-in word list (offline)';
   if (provider.includes('openai-compat') || provider.includes('llm')) return 'EU cloud language model';
   return provider;
@@ -353,7 +356,8 @@ export function LiveTestPage(props: Props) {
         <h2>Try it live</h2>
         <p>
           Say or type one sentence. You will see the transcript, the translation, which of your glossary words were
-          used, and how long each step took. Then tell the interpreter if it got it right.
+          used, and how long each step took. Then tell the interpreter if it got it right. Ready for more?{' '}
+          <button type="button" className="link-btn" onClick={props.onMeetingTest}>Test it in a real meeting</button>.
         </p>
       </section>
 
@@ -369,6 +373,18 @@ export function LiveTestPage(props: Props) {
           warn={serverUsable && placeholderAsr}
           label="Speech recognition"
           value={serverUsable ? (placeholderAsr ? 'No speech model installed' : asrBackend) : 'Needs the local server'}
+        />
+        <StatusCell
+          ok={serverUsable && props.mtBackend.startsWith('opus-mt')}
+          warn={serverUsable && !props.mtBackend.startsWith('opus-mt')}
+          label="Translation"
+          value={
+            serverUsable
+              ? props.mtBackend.startsWith('opus-mt')
+                ? 'Local neural model'
+                : 'Basic rules (add --extra local-mt)'
+              : 'Needs the local server'
+          }
         />
         <StatusCell
           ok={micState === 'ready'}

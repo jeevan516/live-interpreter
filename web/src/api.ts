@@ -96,6 +96,7 @@ export async function fetchHealth() {
     glossary_count: number;
     asr_backend?: string;
     tts_backend?: string;
+    mt_backend?: string;
   }>;
 }
 

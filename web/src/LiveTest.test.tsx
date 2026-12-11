@@ -155,4 +155,19 @@ describe('Home and Live Test page', () => {
     expect(screen.getByText(/does not measure real timings/i)).toBeInTheDocument();
     expect(screen.getByText(/Saved only in this browser/i)).toBeInTheDocument();
   });
+
+  it('meeting guide: Chrome checklist with live server status and Teams tab with VB-Cable detection', async () => {
+    window.location.hash = '#meeting';
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: /Test it in a real meeting/i })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/Server is running/i)).toBeInTheDocument());
+    expect(screen.getByRole('link', { name: /Download extension/i })).toHaveAttribute('href', '/api/extension/download');
+    expect(screen.getByText(/Play German sentence/i)).toBeInTheDocument();
+    expect(screen.getByText(/If something does not work/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Teams desktop app/i }));
+    expect(screen.getByText(/Install VB-Cable/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /vb-audio\.com\/Cable/i })).toHaveAttribute('href', 'https://vb-audio.com/Cable/');
+    expect(screen.getAllByText(/--extra desktop-audio/).length).toBeGreaterThan(0);
+  });
 });
