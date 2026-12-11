@@ -639,19 +639,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   const h = Math.max(8, Math.round((item.latency_ms / maxLatency) * 125));
                   const x = 18 + i * gap;
                   const y = 140 - h;
-                  const fill = item.direction.startsWith('DE') ? '#2dd4bf' : '#f2a541';
+                  const fill = item.direction.startsWith('DE') ? 'var(--teal)' : 'var(--accent)';
                   return (
                     <g key={`${item.turn_id}-${i}`}>
-                      <rect x={x} y={y} width={barW} height={h} rx="4" fill={fill} opacity="0.9" />
+                      <rect x={x} y={y} width={barW} height={h} rx="4" style={{ fill }} opacity="0.9" />
                       <title>{`${item.turn_id}: ${item.latency_ms}ms (${item.direction})`}</title>
                     </g>
                   );
                 })}
-                <line x1="12" y1="142" x2="448" y2="142" stroke="#283a5c" strokeWidth="1" />
-                <text x="16" y="160" fill="#98abc7" fontSize="10">
+                <line x1="12" y1="142" x2="448" y2="142" style={{ stroke: 'var(--border)' }} strokeWidth="1" />
+                <text x="16" y="160" style={{ fill: 'var(--muted)' }} fontSize="10">
                   Teal = DE→EN · Amber = EN→DE
                 </text>
-                <text x="360" y="160" fill="#98abc7" fontSize="10">
+                <text x="360" y="160" style={{ fill: 'var(--muted)' }} fontSize="10">
                   peak {maxLatency} ms
                 </text>
               </svg>

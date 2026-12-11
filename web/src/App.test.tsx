@@ -135,7 +135,8 @@ describe('Live Interpreter Landing Page & Dashboard', () => {
 
     render(<App />);
 
-    await waitFor(() => expect(screen.getByText(/Bridge Live \(127\.0\.0\.1:8765\)/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Server connected \(127\.0\.0\.1:8765\)/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /How it works/i }));
 
     // Hero Interactive Translation Pipeline Preview
     fireEvent.click(screen.getByRole('button', { name: /Client Abnahme DE → EN/i }));

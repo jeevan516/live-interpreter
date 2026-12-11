@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Activity, BarChart3, Languages, LayoutGrid, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Activity, BarChart3, Home, Languages, LayoutGrid, Mic, ShieldCheck } from 'lucide-react';
 import {
   deleteGlossary,
   fetchAnalytics,
@@ -27,7 +27,10 @@ import {
   type SpeakerRole,
 } from './api';
 import { DashboardView } from './components/DashboardView';
+import { HomePage } from './components/HomePage';
 import { LandingPage } from './components/LandingPage';
+import { LiveTestPage } from './components/LiveTestPage';
+import { ThemeToggle, useTheme } from './components/ui';
 import {
   computeLocalAnalytics,
   DEFAULT_LOCAL_BACKCHANNELS,
@@ -36,7 +39,19 @@ import {
   simulateLocalInterpretation,
 } from './localFallback';
 
-type ViewMode = 'landing' | 'dashboard';
+type ViewMode = 'home' | 'live' | 'landing' | 'dashboard';
+
+const VIEW_HASH: Record<ViewMode, string> = { home: '', live: '#live', landing: '#how', dashboard: '#dashboard' };
+
+function viewFromHash(): ViewMode {
+  const h = typeof window === 'undefined' ? '' : window.location.hash;
+  if (h === '#live') return 'live';
+  if (h === '#how') return 'landing';
+  if (h === '#dashboard') return 'dashboard';
+  return 'home';
+}
+
+const HOSTED = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
 
 const DEMO_SCRIPT: { text: string; speaker: SpeakerRole }[] = [
   { text: 'Guten Morgen zusammen', speaker: 'client' },
@@ -47,7 +62,16 @@ const DEMO_SCRIPT: { text: string; speaker: SpeakerRole }[] = [
 ];
 
 export default function App() {
-  const [view, setView] = useState<ViewMode>('landing');
+  const [view, setViewState] = useState<ViewMode>(viewFromHash);
+  const [theme, toggleTheme] = useTheme();
+  const setView = (v: ViewMode) => {
+    setViewState(v);
+    const hash = VIEW_HASH[v];
+    if (typeof window !== 'undefined' && window.location.hash !== hash) {
+      window.history.replaceState(null, '', hash || window.location.pathname + window.location.search);
+    }
+    window.scrollTo?.({ top: 0 });
+  };
   const [online, setOnline] = useState(false);
   const [privacyMode, setPrivacyMode] = useState<PrivacyMode>('local-only');
   const [formality, setFormality] = useState<Formality>('sie');
@@ -72,34 +96,40 @@ export default function App() {
     }
   };
 
-  useEffect(() => {
+  const connect = useCallback(async () => {
     // Skip local FastAPI probes when hosted as a static GitHub Pages demo
-    if (typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')) {
-      return;
+    if (HOSTED) return;
+    try {
+      const h = await fetchHealth();
+      setOnline(h.status === 'ok');
+      setPrivacyMode(h.privacy_mode);
+      setFormality(h.default_formality);
+      if (h.asr_backend) setAsrBackend(h.asr_backend);
+      if (h.tts_backend) setTtsBackend(h.tts_backend);
+      const [gl, bc, dev, an] = await Promise.all([
+        fetchGlossary(),
+        fetchBackchannels(),
+        fetchDevices(),
+        fetchAnalytics(),
+      ]);
+      setGlossary(gl);
+      setBackchannels(bc);
+      setDevices(dev);
+      setBackendAnalytics(an);
+      fetchBridgeStatus().then(setBridgeStatus).catch(() => {});
+    } catch {
+      setOnline(false);
     }
-    void (async () => {
-      try {
-        const h = await fetchHealth();
-        setOnline(h.status === 'ok');
-        setPrivacyMode(h.privacy_mode);
-        setFormality(h.default_formality);
-        if (h.asr_backend) setAsrBackend(h.asr_backend);
-        if (h.tts_backend) setTtsBackend(h.tts_backend);
-        const [gl, bc, dev, an] = await Promise.all([
-          fetchGlossary(),
-          fetchBackchannels(),
-          fetchDevices(),
-          fetchAnalytics(),
-        ]);
-        setGlossary(gl);
-        setBackchannels(bc);
-        setDevices(dev);
-        setBackendAnalytics(an);
-        fetchBridgeStatus().then(setBridgeStatus).catch(() => {});
-      } catch {
-        setOnline(false);
-      }
-    })();
+  }, []);
+
+  useEffect(() => {
+    void connect();
+  }, [connect]);
+
+  useEffect(() => {
+    const onHash = () => setViewState(viewFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
   const speakUtterance = (text: string, lang: 'de' | 'en', wavB64?: string | null) => {
@@ -275,50 +305,75 @@ export default function App() {
 
   return (
     <div className="shell">
+      <a className="skip-link" href="#main">Skip to content</a>
       <header className="topbar">
-        <div className="brand">
+        <button type="button" className="brand brand-btn" onClick={() => setView('home')} aria-label="Live Interpreter, go to start page">
           <div className="brand-icon">
             <Languages size={21} aria-hidden="true" />
           </div>
           <div>
-            <h1>Live Interpreter</h1>
-            <p>Real-Time DE ↔ EN Voice &amp; Subtitle Bridge</p>
+            <span className="brand-name">Live Interpreter</span>
+            <span className="brand-sub">German ↔ English, live</span>
           </div>
-        </div>
+        </button>
 
-        <nav className="nav-tabs" aria-label="Primary view switch">
-          <button
-            type="button"
-            className={`nav-tab ${view === 'landing' ? 'active' : ''}`}
-            onClick={() => setView('landing')}
-          >
-            <LayoutGrid size={14} aria-hidden="true" />
-            Overview &amp; Sandbox
+        <nav className="nav-tabs" aria-label="Main sections">
+          <button type="button" className={`nav-tab ${view === 'home' ? 'active' : ''}`} aria-current={view === 'home' ? 'page' : undefined} onClick={() => setView('home')}>
+            <Home size={14} aria-hidden="true" />
+            Start
           </button>
-          <button
-            type="button"
-            className={`nav-tab ${view === 'dashboard' ? 'active' : ''}`}
-            onClick={() => setView('dashboard')}
-          >
+          <button type="button" className={`nav-tab ${view === 'landing' ? 'active' : ''}`} aria-current={view === 'landing' ? 'page' : undefined} onClick={() => setView('landing')}>
+            <LayoutGrid size={14} aria-hidden="true" />
+            How it works
+          </button>
+          <button type="button" className={`nav-tab ${view === 'dashboard' ? 'active' : ''}`} aria-current={view === 'dashboard' ? 'page' : undefined} onClick={() => setView('dashboard')}>
             <BarChart3 size={14} aria-hidden="true" />
-            Interactive Dashboard
+            Dashboard
           </button>
         </nav>
 
         <div className="pill-row">
-          <span className={`pill ${online ? 'ok' : 'teal'}`}>
+          <span className={`pill ${online ? 'ok' : 'teal'}`} title={online ? 'The interpreter server on this computer is running.' : 'No server found. Pages show a small browser demo.'}>
             <Activity size={13} aria-hidden="true" />
-            {online ? 'Bridge Live (127.0.0.1:8765)' : 'Standalone Demo Engine'}
+            {online ? 'Server connected (127.0.0.1:8765)' : 'Browser demo only'}
           </span>
-          <span className="pill ok">
+          <span className="pill ok hide-sm">
             <ShieldCheck size={13} aria-hidden="true" />
-            {privacyMode}
+            {privacyMode === 'local-only' ? 'Private mode' : 'EU cloud mode'}
           </span>
+          <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          <button type="button" className="btn btn-accent btn-cta" onClick={() => setView('live')} aria-current={view === 'live' ? 'page' : undefined}>
+            <Mic size={15} aria-hidden="true" />
+            Try it live
+          </button>
         </div>
       </header>
 
-      <main>
-        {view === 'landing' ? (
+      <main id="main" tabIndex={-1}>
+        <h1 className="sr-only">Live Interpreter</h1>
+        {view === 'home' ? (
+          <HomePage
+            online={online}
+            hosted={HOSTED}
+            asrBackend={asrBackend}
+            ttsBackend={ttsBackend}
+            onTryLive={() => setView('live')}
+            onOpenDashboard={() => setView('dashboard')}
+          />
+        ) : view === 'live' ? (
+          <LiveTestPage
+            online={online}
+            hosted={HOSTED}
+            privacyMode={privacyMode}
+            asrBackend={asrBackend}
+            ttsBackend={ttsBackend}
+            formality={formality}
+            setFormality={setFormality}
+            glossary={glossary}
+            onRecheck={() => void connect()}
+            onGlossaryChanged={() => void fetchGlossary().then(setGlossary).catch(() => {})}
+          />
+        ) : view === 'landing' ? (
           <LandingPage
             formality={formality}
             setFormality={setFormality}

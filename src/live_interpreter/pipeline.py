@@ -71,6 +71,7 @@ class InterpretationTurn:
     suppression_reason: str | None = None
     tts_wav_b64: str | None = None
     stage_latencies: dict[str, float] | None = None
+    tts_provider: str | None = None
     timestamp_epoch: float = field(default_factory=time.time)
 
 
@@ -440,11 +441,13 @@ class LiveInterpreterEngine:
         self.metrics.turn_latency_ms.observe(latency_ms)
 
         audio_b64: str | None = None
+        tts_name: str | None = None
         stages: dict[str, float] = {"mt_ms": latency_ms}
         if include_audio_cue:
             t_tts = time.perf_counter()
             tts_out = await self.tts.synthesize(translated, target_lang)
             audio_b64 = tts_out.audio_b64
+            tts_name = tts_out.provider
             stages["tts_ms"] = round((time.perf_counter() - t_tts) * 1000.0, 2)
         glossary_applied = [{"de": m.de, "en": m.en, "category": m.category} for m in matches]
 
@@ -463,6 +466,7 @@ class LiveInterpreterEngine:
             glossary_applied=glossary_applied,
             tts_wav_b64=audio_b64,
             stage_latencies=stages,
+            tts_provider=tts_name,
         )
         self.transcript.append(turn)
         return turn
@@ -557,6 +561,7 @@ class LiveInterpreterEngine:
                 "mt_ms": turn.latency_ms,
                 "tts_ms": tts_ms,
             },
+            tts_provider=tts_out.provider,
             timestamp_epoch=turn.timestamp_epoch,
         )
         if self.transcript and self.transcript[-1].turn_id == turn.turn_id:
