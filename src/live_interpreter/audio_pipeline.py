@@ -23,6 +23,7 @@ import httpx
 
 from .config import Settings
 from .language_detect import LangCode
+from .sapi_worker import SapiWorker, default_ps
 
 AudioEncoding = Literal["pcm_s16le", "wav"]
 
@@ -316,6 +317,23 @@ class TtsRouter:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self._cache: dict[tuple[str, str], TtsAudioOutput] = {}
+        self._sapi: SapiWorker | None = None
+
+    def warm_up(self) -> None:
+        """Pay the one-time SAPI start-up cost in advance (call from a background thread)."""
+        if self.settings.tts_provider in ("auto", "sapi") and self._has_windows_sapi() and not self._has_piper():
+            worker = self._sapi_worker()
+            if worker is not None:
+                worker.warm_up()
+
+    def _sapi_worker(self) -> SapiWorker | None:
+        if self._sapi is None:
+            ps = default_ps()
+            if ps is None:
+                return None
+            self._sapi = SapiWorker(ps)
+        return self._sapi
 
     def available_backend(self) -> str:
         if self.settings.tts_provider in ("auto", "piper") and self._has_piper():
@@ -331,6 +349,18 @@ class TtsRouter:
         return sys.platform == "win32" and shutil.which("powershell") is not None
 
     async def synthesize(self, text: str, lang: LangCode) -> TtsAudioOutput:
+        key = (lang, text.strip())
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        out = await self._synthesize_uncached(text, lang)
+        if out.provider != "wav-cue":
+            if len(self._cache) >= 64:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[key] = out
+        return out
+
+    async def _synthesize_uncached(self, text: str, lang: LangCode) -> TtsAudioOutput:
         if not text.strip():
             return TtsAudioOutput(
                 audio_b64=synthesize_confirmation_wav_b64(lang),
@@ -354,6 +384,14 @@ class TtsRouter:
         )
 
     def _run_windows_sapi(self, text: str, lang: LangCode) -> str | None:
+        worker = self._sapi_worker()
+        if worker is not None:
+            raw = worker.synth(text, "de" if lang == "de" else "en")
+            if raw:
+                return base64.b64encode(raw).decode("ascii")
+        return self._run_windows_sapi_once(text, lang)
+
+    def _run_windows_sapi_once(self, text: str, lang: LangCode) -> str | None:
         ps_bin = shutil.which("powershell")
         if not ps_bin:
             return None

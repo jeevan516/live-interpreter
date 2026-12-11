@@ -177,6 +177,7 @@ export function simulateLocalInterpretation(params: {
     detection_confidence: 0.92,
     is_mixed_denglisch: isDenglisch,
     provider: 'browser-demo-engine',
+    translation_quality: bankHit ? 'phrase' : 'rough',
     latency_ms: Number((14 + (params.seq % 7) * 2.1).toFixed(1)),
     glossary_applied: hits,
     suppressed: false,

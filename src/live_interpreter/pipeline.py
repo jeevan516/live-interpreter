@@ -72,6 +72,7 @@ class InterpretationTurn:
     tts_wav_b64: str | None = None
     stage_latencies: dict[str, float] | None = None
     tts_provider: str | None = None
+    translation_quality: str | None = None
     timestamp_epoch: float = field(default_factory=time.time)
 
 
@@ -92,6 +93,17 @@ _PHRASE_DE_TO_EN: list[tuple[str, str]] = [
     (r"danke für das update", "Thanks for the update"),
     (r"vielen dank", "Thank you very much"),
     (r"guten morgen zusammen", "Good morning everyone"),
+    (r"guten morgen", "Good morning"),
+    (r"guten tag", "Good day"),
+    (r"guten abend", "Good evening"),
+    (
+        r"das release ist fertig,? aber das deployment läuft noch",
+        "The release is ready, but the deployment is still running",
+    ),
+    (r"ich schicke ihnen die unterlagen heute noch", "I will send you the documents today"),
+    (r"wir haben morgen ein meeting mit dem kunden", "We have a meeting with the customer tomorrow"),
+    (r"können sie bitte ihren bildschirm teilen", "Could you please share your screen"),
+    (r"ich bin gleich wieder da", "I will be right back"),
 ]
 
 _PHRASE_EN_TO_DE_SIE: list[tuple[str, str]] = [
@@ -105,6 +117,10 @@ _PHRASE_EN_TO_DE_SIE: list[tuple[str, str]] = [
     (r"let me share my screen", "Ich teile kurz meinen Bildschirm mit Ihnen"),
     (r"i have a quick follow-up question", "Dazu habe ich eine kurze Rückfrage"),
     (r"sounds good, i will handle it", "Das klingt gut, ich kümmere mich darum"),
+    (r"let's schedule a call for tomorrow afternoon", "Lassen Sie uns für morgen Nachmittag einen Anruf vereinbaren"),
+    (r"we are deploying the kubernetes release today", "Wir deployen heute das Kubernetes-Release"),
+    (r"good morning(?: everyone)?", "Guten Morgen zusammen"),
+    (r"i will be right back", "Ich bin gleich wieder da"),
 ]
 
 _PHRASE_EN_TO_DE_DU: list[tuple[str, str]] = [
@@ -113,6 +129,8 @@ _PHRASE_EN_TO_DE_DU: list[tuple[str, str]] = [
     (r"let me share my screen", "Ich teil kurz meinen Bildschirm mit dir"),
     (r"got it, understood", "Alles klar, hab ich verstanden"),
     (r"sounds good, i will handle it", "Klingt gut, ich kümmere mich drum"),
+    (r"let's schedule a call for tomorrow afternoon", "Lass uns für morgen Nachmittag einen Anruf ausmachen"),
+    (r"we are deploying the kubernetes release today", "Wir deployen heute das Kubernetes-Release"),
 ]
 
 _WORD_DE_TO_EN: dict[str, str] = {
@@ -162,6 +180,21 @@ _WORD_DE_TO_EN: dict[str, str] = {
     "termin": "meeting",
     "freitag": "Friday",
     "montag": "Monday",
+    "dem": "the", "den": "the", "des": "of the", "zum": "to the", "zur": "to the", "zu": "to", "von": "of",
+    "bei": "at", "nach": "after", "vor": "before", "über": "about", "aus": "from", "an": "at", "in": "in",
+    "am": "on", "um": "at", "bis": "until", "ohne": "without", "wenn": "if", "weil": "because", "dass": "that",
+    "dann": "then", "auch": "also", "sehr": "very", "gut": "good", "neu": "new", "hier": "here", "dort": "there",
+    "gerade": "currently", "leider": "unfortunately", "danke": "thanks", "hallo": "hello", "ja": "yes", "nein": "no",
+    "vielleicht": "maybe", "später": "later", "gleich": "right away", "schon": "already", "gestern": "yesterday",
+    "ihnen": "you", "ihr": "your", "ihre": "your", "mein": "my", "meine": "my", "unser": "our", "unsere": "our",
+    "es": "it", "er": "he", "mir": "me", "uns": "us", "mich": "me", "dir": "you",
+    "schicke": "send", "schicken": "send", "senden": "send", "melde": "get back", "läuft": "is running",
+    "geplant": "scheduled", "verstanden": "understood", "wiederholen": "repeat", "teilen": "share",
+    "zeigen": "show", "besprechen": "discuss", "entscheiden": "decide", "anrufen": "call",
+    "unterlagen": "documents", "kunde": "customer", "kunden": "customer", "meeting": "meeting", "anruf": "call",
+    "bildschirm": "screen", "woche": "week", "tag": "day", "nachmittag": "afternoon", "vormittag": "morning",
+    "frage": "question", "rückfrage": "follow-up question", "bericht": "report", "angebot": "offer",
+    "fehler": "error", "projekt": "project", "team": "team", "zeit": "time", "link": "link", "datei": "file",
 }
 
 _WORD_EN_TO_DE: dict[str, str] = {
@@ -203,6 +236,19 @@ _WORD_EN_TO_DE: dict[str, str] = {
     "meeting": "Termin",
     "friday": "Freitag",
     "monday": "Montag",
+    "will": "werden", "would": "würde", "could": "könnte", "should": "sollte", "must": "müssen", "to": "zu",
+    "in": "in", "on": "am", "at": "um", "of": "von", "from": "von", "after": "nach", "before": "vor",
+    "this": "dies", "that": "das", "it": "es", "they": "sie", "he": "er", "she": "sie", "my": "mein",
+    "your": "Ihr", "our": "unser", "yes": "ja", "no": "nein", "maybe": "vielleicht", "later": "später",
+    "here": "hier", "there": "dort", "thanks": "danke", "hello": "hallo", "good": "gut", "new": "neu",
+    "very": "sehr", "also": "auch", "then": "dann", "if": "wenn", "because": "weil", "send": "senden",
+    "share": "teilen", "show": "zeigen", "discuss": "besprechen", "decide": "entscheiden", "call": "Anruf",
+    "schedule": "planen", "documents": "Unterlagen", "customer": "Kunde", "screen": "Bildschirm",
+    "week": "Woche", "day": "Tag", "afternoon": "Nachmittag", "morning": "Morgen", "question": "Frage",
+    "report": "Bericht", "offer": "Angebot", "error": "Fehler", "project": "Projekt", "team": "Team",
+    "time": "Zeit", "file": "Datei", "deploying": "deployen", "checking": "prüfen", "building": "bauen",
+    "release": "Release", "kubernetes": "Kubernetes", "approval": "Freigabe", "let": "lassen",
+    "us": "uns", "me": "mich", "get": "bekommen", "back": "zurück", "go": "gehen", "do": "tun",
 }
 
 
@@ -237,6 +283,34 @@ class OfflineRuleTranslator:
                 return f"{repl}{punct}"
         return self._token_translate(clean, source_lang, target_lang, formality, glossary_matches)
 
+    def assess(
+        self,
+        text: str,
+        source_lang: LangCode,
+        formality: Formality,
+        glossary_matches: list[GlossaryEntry],
+    ) -> str:
+        """"phrase" (exact known sentence), "good" (almost every word known) or "rough" (word-by-word guess)."""
+        low = re.sub(r"[?!.]+$", "", text.strip()).lower()
+        if source_lang == "de":
+            bank = _PHRASE_DE_TO_EN
+        else:
+            bank = _PHRASE_EN_TO_DE_DU + _PHRASE_EN_TO_DE_SIE if formality == "du" else _PHRASE_EN_TO_DE_SIE
+        if any(re.fullmatch(p, low) for p, _ in bank):
+            return "phrase"
+        lexicon = _WORD_DE_TO_EN if source_lang == "de" else _WORD_EN_TO_DE
+        covered = {
+            w.lower()
+            for g in glossary_matches
+            for w in re.findall(r"[A-Za-zÄÖÜäöüß]+", g.de if source_lang == "de" else g.en)
+        }
+        words = re.findall(r"[A-Za-zÄÖÜäöüß]+", text)
+        if not words:
+            return "good"
+        known = sum(1 for w in words if w.lower() in lexicon or w.lower() in covered)
+        # a small word list cannot get word order right, so only short, fully known input counts as "good"
+        return "good" if known == len(words) and len(words) <= 4 else "rough"
+
     def _token_translate(
         self,
         text: str,
@@ -253,6 +327,10 @@ class OfflineRuleTranslator:
             if not entry.keep_exact:
                 result = re.sub(rf"(?i)(?<!\w){re.escape(src)}(?!\w)", dst, result)
 
+        if source_lang == "de":
+            greetings = (("guten morgen", "good morning"), ("guten tag", "good day"), ("guten abend", "good evening"))
+            for mw, mw_en in greetings:
+                result = re.sub(rf"(?i)(?<!\w){mw}(?!\w)", mw_en, result)
         lexicon = dict(_WORD_DE_TO_EN if source_lang == "de" else _WORD_EN_TO_DE)
         if source_lang == "en" and formality == "du":
             lexicon["you"] = "du"
@@ -416,9 +494,11 @@ class LiveInterpreterEngine:
         if matches:
             self.metrics.glossary_hits_total.inc(len(matches))
 
+        quality: str | None = None
         remembered = self.corrections.lookup_correction(text) if self.corrections is not None else None  # type: ignore[attr-defined]
         if remembered:
             translated, provider = remembered, "your-correction"
+            quality = "correction"
         elif self.cloud_translator is not None:
             translated, provider = await self.cloud_translator.translate(
                 text, source_lang, target_lang, active_formality, matches
@@ -426,6 +506,7 @@ class LiveInterpreterEngine:
         else:
             translated = self.offline_translator.translate(text, source_lang, target_lang, active_formality, matches)
             provider = "offline-glossary"
+            quality = self.offline_translator.assess(text, source_lang, active_formality, matches)
 
         # Arm cooldown whenever outbound German speech is generated so client echo
         # does not re-trigger immediately.
@@ -467,6 +548,7 @@ class LiveInterpreterEngine:
             tts_wav_b64=audio_b64,
             stage_latencies=stages,
             tts_provider=tts_name,
+            translation_quality=quality,
         )
         self.transcript.append(turn)
         return turn
@@ -562,6 +644,7 @@ class LiveInterpreterEngine:
                 "tts_ms": tts_ms,
             },
             tts_provider=tts_out.provider,
+            translation_quality=turn.translation_quality,
             timestamp_epoch=turn.timestamp_epoch,
         )
         if self.transcript and self.transcript[-1].turn_id == turn.turn_id:

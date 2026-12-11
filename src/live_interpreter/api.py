@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import time
 import zipfile
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
@@ -68,6 +71,11 @@ class FeedbackRequest(BaseModel):
     input_mode: Literal["text", "sample", "mic"] = "text"
 
 
+class TtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=600)
+    lang: LangCode = "en"
+
+
 class PrivacyModeRequest(BaseModel):
     privacy_mode: Literal["local-only", "eu-cloud"]
 
@@ -77,7 +85,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     engine = LiveInterpreterEngine(settings=cfg)
     bridge = DesktopAudioBridge(engine)
 
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):  # type: ignore[no-untyped-def]
+        # Load the speech voice in the background so the first spoken answer is not slow.
+        warm = asyncio.create_task(asyncio.to_thread(engine.tts.warm_up))
+        yield
+        warm.cancel()
+
     app = FastAPI(
+        lifespan=lifespan,
         title="Live Interpreter Bridge",
         version="0.1.0",
         description="Real-time bidirectional DE<->EN interpreter for Chrome & MS Teams Desktop",
@@ -181,6 +197,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             is_echo_flagged=req.is_echo_flagged,
         )
         return asdict(turn)
+
+    @app.post("/api/tts")
+    async def speak(req: TtsRequest) -> dict[str, object]:
+        """Synthesize one sentence on demand (used by the Play button in the live test)."""
+        t0 = time.perf_counter()
+        out = await engine.tts.synthesize(req.text, req.lang)
+        return {
+            "audio_b64": out.audio_b64,
+            "mime_type": out.mime_type,
+            "tts_provider": out.provider,
+            "tts_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
 
     @app.get("/api/feedback")
     def list_feedback() -> dict[str, object]:

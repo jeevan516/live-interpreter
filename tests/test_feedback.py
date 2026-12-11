@@ -68,3 +68,26 @@ def test_text_turn_reports_tts_stage_when_audio_requested(tmp_path: Path) -> Non
         "/api/interpret/text", json={"text": "Guten Morgen zusammen", "include_audio_cue": True}
     ).json()
     assert {"mt_ms", "tts_ms"} <= set(turn["stage_latencies"])
+
+
+def test_tts_endpoint_is_on_demand_and_cached(tmp_path: Path) -> None:
+    client = TestClient(create_app(Settings(data_dir=str(tmp_path), tts_provider="tone_cue")))
+    out = client.post("/api/tts", json={"text": "Good morning", "lang": "en"}).json()
+    assert out["tts_provider"] == "wav-cue"
+    assert out["audio_b64"]
+    assert out["tts_ms"] >= 0
+    assert client.post("/api/tts", json={"text": "", "lang": "en"}).status_code == 422
+
+
+def test_translation_quality_and_greeting_fix(tmp_path: Path) -> None:
+    client = TestClient(create_app(Settings(data_dir=str(tmp_path))))
+
+    def run(text: str) -> dict[str, object]:
+        return client.post("/api/interpret/text", json={"text": text}).json()
+
+    greeting = run("Guten Morgen")
+    assert greeting["translated_text"] == "Good morning."
+    assert greeting["translation_quality"] == "phrase"
+    assert run("Wir haben morgen ein Meeting mit dem Kunden.")["translated_text"].startswith("We have a meeting")
+    rough = run("Der Kunde hat mir gestern eine unklare Rechnung geschickt")
+    assert rough["translation_quality"] == "rough"

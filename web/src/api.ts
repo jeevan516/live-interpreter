@@ -27,6 +27,7 @@ export interface InterpretationTurn {
   tts_wav_b64: string | null;
   stage_latencies?: Record<string, number> | null;
   tts_provider?: string | null;
+  translation_quality?: 'phrase' | 'good' | 'rough' | 'correction' | null;
 }
 
 export interface DesktopBridgeStatus {
@@ -235,9 +236,22 @@ export async function interpretTextLive(params: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     // speaker "user" so the echo gate (which only guards the client channel) never swallows a test sentence
-    body: JSON.stringify({ ...params, speaker: 'user', include_audio_cue: true }),
+    body: JSON.stringify({ ...params, speaker: 'user', include_audio_cue: false }),
   });
   if (!res.ok) throw new Error('Interpretation failed');
+  return res.json();
+}
+
+export async function synthesizeSpeech(
+  text: string,
+  lang: LangCode,
+): Promise<{ audio_b64: string; tts_provider: string; tts_ms: number }> {
+  const res = await fetch('/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, lang }),
+  });
+  if (!res.ok) throw new Error('Voice failed');
   return res.json();
 }
 

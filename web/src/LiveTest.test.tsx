@@ -127,7 +127,7 @@ describe('Home and Live Test page', () => {
     await waitFor(() => expect(within(card).getByText('When is the client sign-off scheduled?')).toBeInTheDocument());
     expect(within(card).getByText(/Abnahme → client sign-off/)).toBeInTheDocument();
     expect(within(card).getByRole('img', { name: /Spoken voice: 410 milliseconds/i })).toBeInTheDocument();
-    expect(posted[0].body).toMatchObject({ speaker: 'user', include_audio_cue: true });
+    expect(posted[0].body).toMatchObject({ speaker: 'user', include_audio_cue: false });
 
     fireEvent.click(screen.getByRole('button', { name: /Needs work/i }));
     fireEvent.change(screen.getByLabelText(/Better translation/i), {

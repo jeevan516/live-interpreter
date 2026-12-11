@@ -21,6 +21,7 @@ import {
   interpretTextLive,
   promoteFeedbackToGlossary,
   saveFeedback,
+  synthesizeSpeech,
   type FeedbackEntry,
   type FeedbackInput,
   type FeedbackRating,
@@ -82,6 +83,7 @@ function isPlaceholderAsr(turn: InterpretationTurn): boolean {
 export function LiveTestPage(props: Props) {
   const { online, hosted, privacyMode, asrBackend, formality, setFormality, glossary } = props;
 
+  const serverUsable = online && !hosted;
   const [direction, setDirection] = useState<Direction>('auto');
   const [text, setText] = useState('');
   const [busy, setBusy] = useState<null | 'text' | 'audio'>(null);
@@ -90,6 +92,7 @@ export function LiveTestPage(props: Props) {
   const [inputMode, setInputMode] = useState<InputMode>('text');
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [playNote, setPlayNote] = useState('');
+  const [speaking, setSpeaking] = useState(false);
 
   const [micState, setMicState] = useState<MicState>('idle');
   const [micLevel, setMicLevel] = useState(0);
@@ -109,7 +112,6 @@ export function LiveTestPage(props: Props) {
   const [gEn, setGEn] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
 
-  const serverUsable = online && !hosted;
   const placeholderAsr = asrBackend === 'local-vad-fallback';
 
   const reloadHistory = useCallback(async () => {
@@ -136,21 +138,33 @@ export function LiveTestPage(props: Props) {
     [],
   );
 
-  const speak = useCallback((t: InterpretationTurn) => {
+  const speak = useCallback(async (t: InterpretationTurn) => {
     setPlayNote('');
-    if (!t.tts_wav_b64) {
-      setPlayNote('No audio was produced for this turn.');
-      return;
-    }
-    if (t.tts_provider === 'wav-cue' || !t.tts_provider) {
-      setPlayNote(
-        t.tts_provider === 'wav-cue'
-          ? 'No local voice is installed, so only a short confirmation tone plays (not the translation).'
-          : '',
+    if (!t.translated_text.trim()) return;
+    setSpeaking(true);
+    try {
+      // The voice is generated on demand so that it does not slow down the translation itself.
+      const out = await synthesizeSpeech(t.translated_text, t.target_lang);
+      setTurn((cur) =>
+        cur && cur.turn_id === t.turn_id
+          ? {
+              ...cur,
+              tts_wav_b64: out.audio_b64,
+              tts_provider: out.tts_provider,
+              stage_latencies: { ...(cur.stage_latencies ?? {}), tts_ms: out.tts_ms },
+            }
+          : cur,
       );
+      if (out.tts_provider === 'wav-cue') {
+        setPlayNote('No local voice is installed, so only a short confirmation tone plays (not the translation).');
+      }
+      const audio = new Audio(`data:audio/wav;base64,${out.audio_b64}`);
+      await audio.play().catch(() => setPlayNote('The browser blocked audio playback. Press Play again.'));
+    } catch {
+      setPlayNote('The voice could not be generated. Is the local server still running?');
+    } finally {
+      setSpeaking(false);
     }
-    const audio = new Audio(`data:audio/wav;base64,${t.tts_wav_b64}`);
-    audio.play().catch(() => setPlayNote('The browser blocked audio playback. Press the Play button.'));
   }, []);
 
   const finishTurn = useCallback(
@@ -162,9 +176,9 @@ export function LiveTestPage(props: Props) {
       setNote('');
       setSaved(false);
       setGlossaryFor(null);
-      if (autoSpeak && !t.suppressed) speak(t);
+      if (autoSpeak && !t.suppressed && serverUsable) void speak(t);
     },
-    [autoSpeak, speak],
+    [autoSpeak, speak, serverUsable],
   );
 
   const runText = async (value: string, mode: InputMode) => {
@@ -676,6 +690,18 @@ export function LiveTestPage(props: Props) {
                   </div>
                 </div>
 
+                {turn.translation_quality === 'rough' && (
+                  <p className="notice-inline" role="note">
+                    <AlertTriangle size={15} aria-hidden="true" /> Rough translation: the built-in offline engine only
+                    knows common office phrases and your word list, so it translates word by word here. Correct it
+                    below and it will remember, or use the EU cloud mode for full sentences.
+                  </p>
+                )}
+                {turn.translation_quality === 'correction' && (
+                  <p className="notice-inline ok" role="note">
+                    <Check size={15} aria-hidden="true" /> This is the correction you saved earlier for this sentence.
+                  </p>
+                )}
                 <div className="chip-row">
                   <span className="pill teal">
                     {detected} · {Math.round(turn.detection_confidence * 100)}% sure
@@ -725,6 +751,13 @@ export function LiveTestPage(props: Props) {
                           </li>
                         );
                       })}
+                      {!('tts_ms' in turn.stage_latencies) && serverUsable && (
+                        <li className="lat-pending">
+                          <span className="lat-name">Spoken voice</span>
+                          <span className="muted">created when you press Play</span>
+                          <span />
+                        </li>
+                      )}
                       <li className="lat-total">
                         <span className="lat-name">Total</span>
                         <span className="lat-bar" aria-hidden="true">
@@ -742,16 +775,21 @@ export function LiveTestPage(props: Props) {
                 </div>
 
                 <div className="pill-row">
-                  <button type="button" className="btn" onClick={() => speak(turn)} disabled={!turn.tts_wav_b64}>
-                    <Play size={15} aria-hidden="true" /> Play spoken translation
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void speak(turn)}
+                    disabled={!serverUsable || speaking}
+                  >
+                    <Play size={15} aria-hidden="true" /> {speaking ? 'Creating voice…' : 'Play spoken translation'}
                   </button>
                   <label className="check">
                     <input type="checkbox" checked={autoSpeak} onChange={(e) => setAutoSpeak(e.target.checked)} />
                     Play automatically
                   </label>
                 </div>
-                {!turn.tts_wav_b64 && (
-                  <p className="muted">Spoken output needs the local server (voice runs on this computer).</p>
+                {!serverUsable && (
+                  <p className="muted">Spoken output needs the local server (the voice runs on this computer).</p>
                 )}
                 {playNote && <p className="muted">{playNote}</p>}
               </>
