@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     llm_api_key: str = Field(default="")
     llm_model: str = Field(default="llama-3.3-70b-versatile")
 
+    models_dir: str = Field(default="models", description="Cache for downloaded local models (gitignored)")
+    mt_provider: Literal["auto", "off"] = Field(default="auto", description="Local neural MT (needs --extra local-mt)")
+    mt_auto_download: bool = Field(default=True)
     data_dir: str = Field(default="data", description="Local folder for live-test feedback (gitignored)")
 
     allowed_origins: str = Field(

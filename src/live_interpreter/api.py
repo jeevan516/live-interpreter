@@ -91,10 +91,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         warm = [
             asyncio.create_task(asyncio.to_thread(engine.tts.warm_up)),
             asyncio.create_task(asyncio.to_thread(engine.asr.warm_up)),
+            asyncio.create_task(asyncio.to_thread(engine.local_mt.warm_up)) if engine.local_mt else None,
         ]
         yield
         for task in warm:
-            task.cancel()
+            if task is not None:
+                task.cancel()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -129,6 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "glossary_count": len(engine.glossary.entries),
             "asr_backend": engine.asr.available_backend(),
             "tts_backend": engine.tts.available_backend(),
+            "mt_backend": engine.translator_backend(),
         }
 
     @app.get("/metrics")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -16,6 +17,7 @@ from .backchannels import BACKCHANNELS
 from .config import Settings
 from .glossary import GlossaryEntry, GlossaryStore
 from .language_detect import LangCode, LanguageTracker
+from .local_mt import LocalMtTranslator, mt_dependencies_available
 from .metrics import InterpreterMetrics
 
 Formality = Literal["sie", "du"]
@@ -425,6 +427,9 @@ class LiveInterpreterEngine:
         self.tracker = LanguageTracker()
         self.gate = HalfDuplexGate()
         self.offline_translator = OfflineRuleTranslator()
+        self.local_mt: LocalMtTranslator | None = None
+        if self.settings.mt_provider == "auto" and mt_dependencies_available():
+            self.local_mt = LocalMtTranslator(self.settings.models_dir, auto_download=self.settings.mt_auto_download)
         self.cloud_translator: OpenAICompatTranslator | None = None
         if self.settings.cloud_translation_enabled:
             self.cloud_translator = OpenAICompatTranslator(
@@ -504,9 +509,20 @@ class LiveInterpreterEngine:
                 text, source_lang, target_lang, active_formality, matches
             )
         else:
-            translated = self.offline_translator.translate(text, source_lang, target_lang, active_formality, matches)
-            provider = "offline-glossary"
             quality = self.offline_translator.assess(text, source_lang, active_formality, matches)
+            neural: str | None = None
+            if quality != "phrase" and self.local_mt is not None:
+                # curated phrase bank wins for exact known sentences; everything else goes to the neural model
+                neural = await asyncio.to_thread(
+                    self.local_mt.translate, text, source_lang, target_lang, active_formality, matches
+                )
+            if neural:
+                translated, provider, quality = neural, "local-mt", "good"
+            else:
+                translated = self.offline_translator.translate(
+                    text, source_lang, target_lang, active_formality, matches
+                )
+                provider = "offline-glossary"
 
         # Arm cooldown whenever outbound German speech is generated so client echo
         # does not re-trigger immediately.
@@ -710,6 +726,13 @@ class LiveInterpreterEngine:
                 self.transcript[-1] = spoken
             return spoken
         return turn
+
+    def translator_backend(self) -> str:
+        if self.cloud_translator is not None:
+            return "eu-cloud-llm"
+        if self.local_mt is not None:
+            return self.local_mt.backend_name()
+        return "rules (install --extra local-mt for neural MT)"
 
     def summarize_session(self) -> dict[str, object]:
         active_turns = [t for t in self.transcript if not t.suppressed]
