@@ -19,6 +19,7 @@ from .audio_pipeline import AudioEncoding, EnergyVadChunker, decode_audio_payloa
 from .backchannels import BACKCHANNELS
 from .config import Settings
 from .desktop_bridge import DesktopAudioBridge
+from .feedback import FeedbackStore
 from .pipeline import Formality, LangCode, LiveInterpreterEngine, SpeakerRole
 
 
@@ -53,6 +54,20 @@ class BackchannelRequest(BaseModel):
     formality: Formality | None = None
 
 
+class FeedbackRequest(BaseModel):
+    rating: Literal["up", "down"]
+    source_text: str = Field(..., min_length=1, max_length=2000)
+    translated_text: str = Field(default="", max_length=4000)
+    source_lang: LangCode = "de"
+    target_lang: LangCode = "en"
+    correction: str = Field(default="", max_length=4000)
+    note: str = Field(default="", max_length=1000)
+    provider: str = Field(default="", max_length=200)
+    latency_ms: float = 0.0
+    stage_latencies: dict[str, float] | None = None
+    input_mode: Literal["text", "sample", "mic"] = "text"
+
+
 class PrivacyModeRequest(BaseModel):
     privacy_mode: Literal["local-only", "eu-cloud"]
 
@@ -69,6 +84,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.engine = engine
     app.state.bridge = bridge
+    feedback = FeedbackStore(cfg.data_dir)
+    engine.corrections = feedback
+    app.state.feedback = feedback
 
     app.add_middleware(
         CORSMiddleware,
@@ -163,6 +181,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             is_echo_flagged=req.is_echo_flagged,
         )
         return asdict(turn)
+
+    @app.get("/api/feedback")
+    def list_feedback() -> dict[str, object]:
+        return {"entries": [asdict(r) for r in feedback.list()], "storage": str(feedback.path)}
+
+    @app.post("/api/feedback")
+    def add_feedback(req: FeedbackRequest) -> dict[str, object]:
+        rec = feedback.add(**req.model_dump())
+        return {"entry": asdict(rec)}
+
+    @app.delete("/api/feedback/{record_id}")
+    def delete_feedback(record_id: str) -> dict[str, object]:
+        if not feedback.delete(record_id):
+            raise HTTPException(status_code=404, detail="Feedback entry not found")
+        return {"deleted": record_id}
+
+    @app.post("/api/feedback/{record_id}/glossary")
+    def feedback_to_glossary(record_id: str, req: GlossaryUpsertRequest) -> dict[str, object]:
+        """Turn a reviewed try into a glossary term and remember that it was promoted."""
+        try:
+            entry = engine.glossary.upsert(de=req.de, en=req.en, category=req.category, keep_exact=req.keep_exact)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rec = feedback.mark_glossary_added(record_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Feedback entry not found")
+        return {"entry": asdict(entry), "feedback": asdict(rec)}
 
     @app.get("/api/bridge/status")
     def bridge_status() -> dict[str, object]:

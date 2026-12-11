@@ -359,6 +359,8 @@ class LiveInterpreterEngine:
         self.transcript: list[InterpretationTurn] = []
         self.asr = AsrRouter(self.settings)
         self.tts = TtsRouter(self.settings)
+        # Optional object with lookup_correction(text) -> str | None (user corrections from the live test)
+        self.corrections: object | None = None
 
     async def interpret_text(
         self,
@@ -413,7 +415,10 @@ class LiveInterpreterEngine:
         if matches:
             self.metrics.glossary_hits_total.inc(len(matches))
 
-        if self.cloud_translator is not None:
+        remembered = self.corrections.lookup_correction(text) if self.corrections is not None else None  # type: ignore[attr-defined]
+        if remembered:
+            translated, provider = remembered, "your-correction"
+        elif self.cloud_translator is not None:
             translated, provider = await self.cloud_translator.translate(
                 text, source_lang, target_lang, active_formality, matches
             )
@@ -435,9 +440,12 @@ class LiveInterpreterEngine:
         self.metrics.turn_latency_ms.observe(latency_ms)
 
         audio_b64: str | None = None
+        stages: dict[str, float] = {"mt_ms": latency_ms}
         if include_audio_cue:
+            t_tts = time.perf_counter()
             tts_out = await self.tts.synthesize(translated, target_lang)
             audio_b64 = tts_out.audio_b64
+            stages["tts_ms"] = round((time.perf_counter() - t_tts) * 1000.0, 2)
         glossary_applied = [{"de": m.de, "en": m.en, "category": m.category} for m in matches]
 
         turn = InterpretationTurn(
@@ -454,7 +462,7 @@ class LiveInterpreterEngine:
             latency_ms=latency_ms,
             glossary_applied=glossary_applied,
             tts_wav_b64=audio_b64,
-            stage_latencies={"mt_ms": latency_ms},
+            stage_latencies=stages,
         )
         self.transcript.append(turn)
         return turn

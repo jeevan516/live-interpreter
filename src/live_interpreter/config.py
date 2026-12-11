@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     llm_api_key: str = Field(default="")
     llm_model: str = Field(default="llama-3.3-70b-versatile")
 
+    data_dir: str = Field(default="data", description="Local folder for live-test feedback (gitignored)")
+
     allowed_origins: str = Field(
         default=(
             "http://127.0.0.1:5173,http://localhost:5173,"

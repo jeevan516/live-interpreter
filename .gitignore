@@ -11,3 +11,6 @@ web/node_modules/
 web/dist/
 chrome-extension/*.zip
 logs/
+
+# Live-test feedback (local only)
+data/
