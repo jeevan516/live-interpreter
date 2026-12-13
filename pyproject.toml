@@ -22,6 +22,11 @@ desktop-audio = [
 local-ml = [
     "faster-whisper>=1.1.0",
 ]
+local-mt = [
+    "ctranslate2>=4.5",
+    "huggingface-hub>=0.25",
+    "sentencepiece>=0.2.3",
+]
 
 [dependency-groups]
 dev = [

@@ -24,6 +24,13 @@ from .config import Settings
 from .desktop_bridge import DesktopAudioBridge
 from .feedback import FeedbackStore
 from .pipeline import Formality, LangCode, LiveInterpreterEngine, SpeakerRole
+from .security import (
+    FirewallStats,
+    SecurityFirewallMiddleware,
+    SlidingWindowRateLimiter,
+    is_allowed_origin,
+    sanitize_text_input,
+)
 
 
 class InterpretTextRequest(BaseModel):
@@ -91,10 +98,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         warm = [
             asyncio.create_task(asyncio.to_thread(engine.tts.warm_up)),
             asyncio.create_task(asyncio.to_thread(engine.asr.warm_up)),
+            asyncio.create_task(asyncio.to_thread(engine.local_mt.warm_up)) if engine.local_mt else None,
         ]
         yield
         for task in warm:
-            task.cancel()
+            if task is not None:
+                task.cancel()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -107,6 +116,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     feedback = FeedbackStore(cfg.data_dir)
     engine.corrections = feedback
     app.state.feedback = feedback
+    fw_stats = FirewallStats()
+    fw_limiter = SlidingWindowRateLimiter()
+    app.state.firewall_stats = fw_stats
+    app.state.firewall_limiter = fw_limiter
 
     app.add_middleware(
         CORSMiddleware,
@@ -115,6 +128,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=False,
         allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type"],
+    )
+    app.add_middleware(
+        SecurityFirewallMiddleware,
+        limiter=fw_limiter,
+        stats=fw_stats,
+        max_body_bytes=max(cfg.max_audio_bytes * 2, 4_194_304),
     )
 
     @app.get("/health")
@@ -129,6 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "glossary_count": len(engine.glossary.entries),
             "asr_backend": engine.asr.available_backend(),
             "tts_backend": engine.tts.available_backend(),
+            "mt_backend": engine.translator_backend(),
         }
 
     @app.get("/metrics")
@@ -147,7 +167,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/glossary")
     def upsert_glossary(req: GlossaryUpsertRequest) -> dict[str, object]:
         try:
-            entry = engine.glossary.upsert(de=req.de, en=req.en, category=req.category, keep_exact=req.keep_exact)
+            entry = engine.glossary.upsert(
+                de=sanitize_text_input(req.de, 120),
+                en=sanitize_text_input(req.en, 120),
+                category=sanitize_text_input(req.category, 40) or "custom",
+                keep_exact=req.keep_exact,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"entry": asdict(entry)}
@@ -172,8 +197,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/interpret/text")
     async def interpret_text(req: InterpretTextRequest) -> dict[str, object]:
+        clean = sanitize_text_input(req.text, 2000)
+        if not clean:
+            raise HTTPException(status_code=400, detail="Text must not be empty")
         turn = await engine.interpret_text(
-            text=req.text,
+            text=clean,
             speaker=req.speaker,
             formality=req.formality,
             explicit_source_lang=req.explicit_source_lang,
@@ -269,6 +297,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def analytics() -> dict[str, object]:
         return engine.get_analytics()
 
+    @app.get("/api/security/status")
+    def security_status() -> dict[str, object]:
+        return {
+            "firewall_active": True,
+            "privacy_mode": engine.settings.interpreter_privacy_mode,
+            "csp_enabled": True,
+            "ws_origin_guard": True,
+            "ssrf_guard": True,
+            "stats": asdict(fw_stats),
+        }
+
     @app.post("/api/session/reset")
     def reset_session() -> dict[str, object]:
         count = len(engine.transcript)
@@ -278,6 +317,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.websocket("/ws/interpret")
     async def ws_interpret(websocket: WebSocket) -> None:
+        origin = websocket.headers.get("origin")
+        if not is_allowed_origin(origin, cfg.origin_list):
+            fw_stats.ws_rejected += 1
+            await websocket.close(code=1008)
+            return
+        client_ip = websocket.client.host if websocket.client else "unknown"
+        if not fw_limiter.allow("ws_connect", client_ip):
+            fw_stats.rate_limited += 1
+            await websocket.close(code=1008)
+            return
+        if engine.metrics.active_sessions._value.get() >= 16:  # noqa: SLF001
+            fw_stats.ws_rejected += 1
+            await websocket.close(code=1013)
+            return
         await websocket.accept()
         engine.metrics.active_sessions.inc()
         vad_chunkers: dict[SpeakerRole, EnergyVadChunker] = {
@@ -304,6 +357,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             while True:
                 raw = await websocket.receive_text()
+                if len(raw.encode("utf-8")) > 3_500_000:
+                    fw_stats.oversized_blocked += 1
+                    await websocket.send_json({"type": "error", "detail": "WebSocket frame exceeds limit"})
+                    continue
+                if not fw_limiter.allow("ws_frame", client_ip):
+                    fw_stats.rate_limited += 1
+                    await websocket.send_json({"type": "error", "detail": "WebSocket frame rate limit exceeded"})
+                    continue
                 try:
                     msg = json.loads(raw)
                 except json.JSONDecodeError:

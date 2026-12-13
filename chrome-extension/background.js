@@ -1,5 +1,12 @@
 const OFFSCREEN_PATH = "offscreen.html";
-const BRIDGE_HTTP = "http://127.0.0.1:8765";
+// Server address is configurable in the side panel (default 127.0.0.1:8765).
+let BRIDGE_HTTP = "http://127.0.0.1:8765";
+chrome.storage.local.get("bridgeHost").then((r) => {
+  if (r.bridgeHost) BRIDGE_HTTP = `http://${r.bridgeHost}`;
+}).catch(() => {});
+chrome.storage.onChanged.addListener((changes) => {
+  if (changes.bridgeHost?.newValue) BRIDGE_HTTP = `http://${changes.bridgeHost.newValue}`;
+});
 const MEETING_URL_PATTERNS = [
   "https://meet.google.com/*",
   "https://teams.microsoft.com/*",

@@ -37,6 +37,25 @@ Design system: see [DESIGN.md](DESIGN.md).
 ![Light theme, 390 px](docs/screenshots/live-light-390.png)
 ![Without a server](docs/screenshots/live-offline-light-1440.png)
 
+## Test it in a real meeting
+
+The app has the same guide with live checks: open http://127.0.0.1:8765/#meeting (nav: **Test in a meeting**).
+
+**Chrome (Google Meet or Teams in the browser), works today**
+1. Start the server: `uv run --extra local-ml --extra local-mt python -m live_interpreter` (first start downloads the local speech and translation models, one-time download, into the gitignored `models/` folder).
+2. Download the extension from the guide (or GET /api/extension/download), unzip it, open `chrome://extensions`, switch on Developer mode, **Load unpacked**, choose the folder, pin it.
+3. If the server is not on port 8765, open the side panel, expand **Server address**, enter e.g. `127.0.0.1:8766` and Save.
+4. Start a meeting alone (https://meet.google.com/new or Teams "Meet now"), open the side panel and press **Capture Meeting Tab**. The dot turns green and the call audio bar moves when someone speaks.
+5. Rehearsal without a second person: on the guide page press **Capture Meeting Tab** on that tab and play the German sample sentence (tab capture hears the tab's own audio). Or join the same meeting from your phone and speak German into it.
+6. Turn on **WebRTC Mic: On** and hold the big button to answer in English; the other side hears German.
+
+**Teams desktop app**: install VB-Cable (<https://vb-audio.com/Cable/>, restart the PC), start the server with `--extra desktop-audio`, set the Teams microphone to *CABLE Output* and the speaker to your headphones, then press **Start bridge** in the guide. Needs the virtual cable and `sounddevice`; the guide shows which of these are detected.
+
+Troubleshooting (no subtitles, wrong server address, echo, slow, mic blocked) is in the guide.
+
+## Translation quality
+
+Local-only mode now uses a local neural model (Helsinki-NLP opus-mt de-en / en-de, CTranslate2 int8 on CPU, install with `--extra local-mt`). Glossary terms are protected with placeholders, the curated phrase bank still wins for exact known sentences, formal/casual German is applied to the output (best effort), and the old rule translator is the fallback when the models are not available. Compare both with `scripts/bench_translation.py`.
 ## Quick Start
 
 ### 1. Run the Local Interpreter Bridge + Web Companion

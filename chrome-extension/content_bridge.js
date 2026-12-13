@@ -6,6 +6,7 @@
   if (window.__liveInterpreterContentLoaded) return;
   window.__liveInterpreterContentLoaded = true;
 
+  const { downsampleTo16kInt16, int16ChunksToB64, speakTurnAudio } = window.LiveAudioUtils;
   const MSG_SOURCE = "live-interpreter-ext";
   const HOST_ID = "live-interpreter-hud-host";
   const QUICK_PHRASES = [
@@ -51,32 +52,6 @@
     }
   }
 
-  function speakInTab(text, langCode, wavB64, provider) {
-    if (!state.speakOut || !text) return;
-    const isRealSpokenWav =
-      Boolean(wavB64) &&
-      (provider?.includes("windows-sapi") || provider?.includes("piper-local"));
-    if (isRealSpokenWav || (wavB64 && text.startsWith("[PCM "))) {
-      try {
-        new Audio(`data:audio/wav;base64,${wavB64}`).play().catch(() => {});
-        return;
-      } catch {
-        // Ignore audio policy block before user gesture
-      }
-    }
-    if (!("speechSynthesis" in window)) {
-      if (wavB64) {
-        try { new Audio(`data:audio/wav;base64,${wavB64}`).play().catch(() => {}); } catch {}
-      }
-      return;
-    }
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = langCode === "de" ? "de-DE" : "en-US";
-    utter.rate = 1.05;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utter);
-  }
-
   function renderTurn(turn, authorLabel) {
     if (!turn || turn.suppressed || !ui.subTarget || !ui.subSource || !ui.subMeta) return;
     const who = authorLabel || (turn.speaker === "client" ? "Client" : "You");
@@ -100,7 +75,13 @@
       }
     }
 
-    speakInTab(turn.translated_text, turn.target_lang, turn.tts_wav_b64, turn.provider);
+    speakTurnAudio({
+      text: turn.translated_text,
+      lang: turn.target_lang,
+      wavB64: turn.tts_wav_b64,
+      provider: turn.provider,
+      enabled: state.speakOut
+    });
 
     if (state.shimEnabled && turn.target_lang === "de" && turn.tts_wav_b64) {
       postToMain("PLAY_WAV", { wavB64: turn.tts_wav_b64 });
@@ -380,21 +361,6 @@
 
   let micRec = { stream: null, ctx: null, proc: null, chunks: [] };
 
-  function int16ChunksToB64(chunks) {
-    let total = 0;
-    for (const c of chunks) total += c.length;
-    const merged = new Int16Array(total);
-    let off = 0;
-    for (const c of chunks) {
-      merged.set(c, off);
-      off += c.length;
-    }
-    const bytes = new Uint8Array(merged.buffer);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
-  }
-
   async function toggleMicWhisperCapture() {
     if (listening && micRec.proc) {
       listening = false;
@@ -432,15 +398,7 @@
       zero.gain.value = 0;
       const chunks = [];
       proc.onaudioprocess = (evt) => {
-        const input = evt.inputBuffer.getChannelData(0);
-        const ratio = ctx.sampleRate / 16000;
-        const n = Math.floor(input.length / ratio);
-        const out = new Int16Array(n);
-        for (let i = 0; i < n; i += 1) {
-          const s = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)] || 0));
-          out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        }
-        chunks.push(out);
+        chunks.push(downsampleTo16kInt16(evt.inputBuffer.getChannelData(0), ctx.sampleRate));
       };
       src.connect(proc);
       proc.connect(zero);

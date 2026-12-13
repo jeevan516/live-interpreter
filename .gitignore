@@ -14,3 +14,8 @@ logs/
 
 # Live-test feedback (local only)
 data/
+
+# local models and scratch logs
+models/
+tmp-*.log
+.venv-*/
