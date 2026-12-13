@@ -32,6 +32,7 @@ import { MeetingTestPage } from './components/MeetingTestPage';
 import { LandingPage } from './components/LandingPage';
 import { LiveTestPage } from './components/LiveTestPage';
 import { ThemeToggle, useTheme } from './components/ui';
+import { playTurnAudio } from './audio';
 import {
   computeLocalAnalytics,
   DEFAULT_LOCAL_BACKCHANNELS,
@@ -136,32 +137,7 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  const speakUtterance = (text: string, lang: 'de' | 'en', wavB64?: string | null) => {
-    if (typeof window === 'undefined') return;
-    if (wavB64) {
-      try {
-        const audio = new Audio(`data:audio/wav;base64,${wavB64}`);
-        audio.play().catch(() => {
-          if ('speechSynthesis' in window) {
-            const u = new SpeechSynthesisUtterance(text);
-            u.lang = lang === 'de' ? 'de-DE' : 'en-US';
-            u.rate = 1.04;
-            window.speechSynthesis.cancel();
-            window.speechSynthesis.speak(u);
-          }
-        });
-        return;
-      } catch {
-        // Fall through to browser speechSynthesis
-      }
-    }
-    if (!('speechSynthesis' in window)) return;
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang === 'de' ? 'de-DE' : 'en-US';
-    u.rate = 1.04;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(u);
-  };
+  const speakUtterance = playTurnAudio;
 
   const runTurn = async (text: string, speaker: SpeakerRole, echoFlagged = false): Promise<InterpretationTurn> => {
     let turn: InterpretationTurn;

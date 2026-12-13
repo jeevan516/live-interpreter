@@ -41,6 +41,29 @@ export function rms(samples: Float32Array): number {
   return Math.sqrt(sum / samples.length);
 }
 
+/** Play synthesized WAV speech first, falling back to Web Speech API when needed. */
+export function playTurnAudio(text: string, lang: 'de' | 'en', wavB64?: string | null): void {
+  if (typeof window === 'undefined' || !text) return;
+  const fallbackSpeak = () => {
+    if (!('speechSynthesis' in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang === 'de' ? 'de-DE' : 'en-US';
+    u.rate = 1.04;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(u);
+  };
+  if (wavB64) {
+    try {
+      const audio = new Audio(`data:audio/wav;base64,${wavB64}`);
+      audio.play().catch(fallbackSpeak);
+      return;
+    } catch {
+      // Fall through to browser speechSynthesis
+    }
+  }
+  fallbackSpeak();
+}
+
 export interface MicSession {
   start(): void;
   /** Stops recording and returns the 16 kHz clip (null if nothing was captured). */

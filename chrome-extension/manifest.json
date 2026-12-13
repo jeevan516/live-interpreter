@@ -58,7 +58,7 @@
         "https://teams.live.com/*",
         "https://teams.cloud.microsoft/*"
       ],
-      "js": ["content_bridge.js"],
+      "js": ["audio_utils.js", "content_bridge.js"],
       "run_at": "document_idle",
       "world": "ISOLATED",
       "all_frames": false

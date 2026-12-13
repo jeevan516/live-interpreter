@@ -1,5 +1,6 @@
 let BRIDGE_HOST = "127.0.0.1:8765";
 const bridgeWsUrl = () => `ws://${BRIDGE_HOST}/ws/interpret`;
+const { downsampleTo16kInt16, int16ChunksToB64, speakTurnAudio } = window.LiveAudioUtils;
 
 let ws = null;
 let formality = "sie";
@@ -58,36 +59,6 @@ function syncUiFromState(state) {
   }
 }
 
-function playWavBase64(b64) {
-  if (!b64) return;
-  try {
-    const audio = new Audio(`data:audio/wav;base64,${b64}`);
-    audio.play().catch(() => {});
-  } catch {
-    // Ignore autoplay constraints before user gesture
-  }
-}
-
-function speakBrowser(text, langCode, wavB64, provider) {
-  if (!el("chk-speak")?.checked) return;
-  const isRealSpokenWav =
-    Boolean(wavB64) &&
-    (provider?.includes("windows-sapi") || provider?.includes("piper-local"));
-  if (isRealSpokenWav || (wavB64 && text.startsWith("[PCM "))) {
-    playWavBase64(wavB64);
-    return;
-  }
-  if (!("speechSynthesis" in window)) {
-    playWavBase64(wavB64);
-    return;
-  }
-  const utter = new SpeechSynthesisUtterance(text);
-  utter.lang = langCode === "de" ? "de-DE" : "en-US";
-  utter.rate = 1.05;
-  window.speechSynthesis.cancel();
-  window.speechSynthesis.speak(utter);
-}
-
 function appendTurn(turn) {
   if (!turn || turn.suppressed) return;
   if (turn.turn_id && renderedIds.has(turn.turn_id)) return;
@@ -119,7 +90,13 @@ function appendTurn(turn) {
   el("feed").appendChild(card);
   el("feed").scrollTop = el("feed").scrollHeight;
 
-  speakBrowser(turn.translated_text, turn.target_lang, turn.tts_wav_b64, turn.provider);
+  speakTurnAudio({
+    text: turn.translated_text,
+    lang: turn.target_lang,
+    wavB64: turn.tts_wav_b64,
+    provider: turn.provider,
+    enabled: Boolean(el("chk-speak")?.checked)
+  });
 
   if (shimEnabled && turn.target_lang === "de" && turn.tts_wav_b64) {
     chrome.runtime.sendMessage({ type: "INJECT_CALL_AUDIO", wavB64: turn.tts_wav_b64 }).catch(() => {});
@@ -194,32 +171,6 @@ function setupPtt() {
   let pcmAcc = [];
   let lastFlush = 0;
 
-  const downsample = (input, sr) => {
-    const ratio = sr / 16000;
-    const n = Math.floor(input.length / ratio);
-    const out = new Int16Array(n);
-    for (let i = 0; i < n; i += 1) {
-      const s = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)] || 0));
-      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-    }
-    return out;
-  };
-
-  const toB64 = (chunks) => {
-    let total = 0;
-    for (const c of chunks) total += c.length;
-    const merged = new Int16Array(total);
-    let off = 0;
-    for (const c of chunks) {
-      merged.set(c, off);
-      off += c.length;
-    }
-    const bytes = new Uint8Array(merged.buffer);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
-  };
-
   const startHold = async () => {
     showAlert("");
     btn.classList.add("holding");
@@ -236,10 +187,10 @@ function setupPtt() {
         lastFlush = performance.now();
         micProc.onaudioprocess = (evt) => {
           if (!ws || ws.readyState !== WebSocket.OPEN) return;
-          pcmAcc.push(downsample(evt.inputBuffer.getChannelData(0), micCtx.sampleRate));
+          pcmAcc.push(downsampleTo16kInt16(evt.inputBuffer.getChannelData(0), micCtx.sampleRate));
           const now = performance.now();
           if (now - lastFlush >= 220) {
-            const audioB64 = toB64(pcmAcc);
+            const audioB64 = int16ChunksToB64(pcmAcc);
             pcmAcc = [];
             lastFlush = now;
             ws.send(JSON.stringify({
@@ -295,7 +246,7 @@ function setupPtt() {
     if (pcmAcc.length > 0 && ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({
         type: "audio_chunk",
-        audio_b64: toB64(pcmAcc),
+        audio_b64: int16ChunksToB64(pcmAcc),
         sample_rate: 16000,
         encoding: "pcm_s16le",
         speaker: "user",

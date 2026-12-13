@@ -206,6 +206,27 @@ export async function resetBackendSession(): Promise<void> {
   await fetch('/api/session/reset', { method: 'POST' });
 }
 
+export interface SecurityStatus {
+  firewall_active: boolean;
+  privacy_mode: PrivacyMode;
+  csp_enabled: boolean;
+  ws_origin_guard: boolean;
+  ssrf_guard: boolean;
+  stats: {
+    blocked_requests: number;
+    rate_limited: number;
+    oversized_blocked: number;
+    ws_rejected: number;
+    ssrf_blocked: number;
+  };
+}
+
+export async function fetchSecurityStatus(): Promise<SecurityStatus> {
+  const res = await fetch('/api/security/status');
+  if (!res.ok) throw new Error('Security status unavailable');
+  return res.json();
+}
+
 export type FeedbackRating = 'up' | 'down';
 export type InputMode = 'text' | 'sample' | 'mic';
 

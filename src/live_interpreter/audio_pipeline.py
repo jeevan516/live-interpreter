@@ -17,13 +17,13 @@ import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlparse
 
 import httpx
 
 from .config import Settings
 from .language_detect import LangCode
 from .sapi_worker import SapiWorker, default_ps
+from .security import validate_https_egress_url
 
 AudioEncoding = Literal["pcm_s16le", "wav"]
 
@@ -295,10 +295,11 @@ class AsrRouter:
         )
 
     async def _transcribe_cloud(self, audio: DecodedAudio, language_hint: LangCode | None) -> AsrTranscription | None:
-        parsed = urlparse(self.settings.llm_api_base)
-        if parsed.scheme != "https" or not parsed.netloc:
+        try:
+            safe_base = validate_https_egress_url(self.settings.llm_api_base)
+        except ValueError:
             return None
-        endpoint = f"{self.settings.llm_api_base.rstrip('/')}/audio/transcriptions"
+        endpoint = f"{safe_base.rstrip('/')}/audio/transcriptions"
         wav_bytes = encode_pcm16_to_wav_bytes(audio.pcm_s16le, audio.sample_rate)
         files = {"file": ("turn.wav", wav_bytes, "audio/wav")}
         data: dict[str, str] = {"model": "whisper-large-v3-turbo", "response_format": "verbose_json"}

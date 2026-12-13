@@ -13,17 +13,20 @@ import {
   Trash2,
   Volume2,
 } from 'lucide-react';
-import type {
-  AudioDiagnostics,
-  BackchannelPhrase,
-  DesktopBridgeStatus,
-  Formality,
-  GlossaryEntry,
-  InterpretationTurn,
-  PrivacyMode,
-  SessionAnalytics,
-  SpeakerRole,
+import {
+  fetchSecurityStatus,
+  type AudioDiagnostics,
+  type BackchannelPhrase,
+  type DesktopBridgeStatus,
+  type Formality,
+  type GlossaryEntry,
+  type InterpretationTurn,
+  type PrivacyMode,
+  type SecurityStatus,
+  type SessionAnalytics,
+  type SpeakerRole,
 } from '../api';
+import { downsampleTo16k, floatToPcm16Base64 } from '../audio';
 
 type DashboardTab = 'hud' | 'analytics' | 'routing' | 'glossary';
 
@@ -100,6 +103,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [liveVoiceActive, setLiveVoiceActive] = useState(false);
   const [liveVoiceLevel, setLiveVoiceLevel] = useState(0);
   const [liveVoiceStatus, setLiveVoiceStatus] = useState('');
+  const [firewall, setFirewall] = useState<SecurityStatus | null>(null);
   const micTimerRef = useRef<number | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const liveVoiceRef = useRef<{
@@ -156,6 +160,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setLiveVoiceActive(false);
     setLiveVoiceLevel(0);
   };
+
+  useEffect(() => {
+    if (!online) {
+      setFirewall(null);
+      return;
+    }
+    fetchSecurityStatus().then(setFirewall).catch(() => {});
+  }, [online, privacyMode]);
 
   useEffect(() => {
     return () => {
@@ -255,24 +267,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         }
       };
 
-      let acc: Int16Array[] = [];
+      let acc: Float32Array[] = [];
       let lastFlush = performance.now();
       proc.onaudioprocess = (evt) => {
         if (ws.readyState !== WebSocket.OPEN) return;
-        const input = evt.inputBuffer.getChannelData(0);
-        const ratio = ctx.sampleRate / 16000;
-        const n = Math.floor(input.length / ratio);
-        const out = new Int16Array(n);
-        for (let i = 0; i < n; i += 1) {
-          const s = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)] || 0));
-          out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        }
-        acc.push(out);
+        acc.push(downsampleTo16k(new Float32Array(evt.inputBuffer.getChannelData(0)), ctx.sampleRate));
         const now = performance.now();
         if (now - lastFlush >= 220) {
           let total = 0;
           for (const c of acc) total += c.length;
-          const merged = new Int16Array(total);
+          const merged = new Float32Array(total);
           let off = 0;
           for (const c of acc) {
             merged.set(c, off);
@@ -280,13 +284,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           }
           acc = [];
           lastFlush = now;
-          const bytes = new Uint8Array(merged.buffer);
-          let bin = '';
-          for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
           ws.send(
             JSON.stringify({
               type: 'audio_chunk',
-              audio_b64: btoa(bin),
+              audio_b64: floatToPcm16Base64(merged),
               sample_rate: 16000,
               encoding: 'pcm_s16le',
               speaker,
@@ -787,6 +788,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <li>Join a call on <code>meet.google.com</code>, <code>teams.microsoft.com</code>, or <code>teams.live.com</code> — the floating Live Interpreter HUD appears automatically inside the meeting.</li>
               <li>Turn on <strong>Captions (CC)</strong> in Meet or Teams to translate client German live, and use <strong>Click to Speak EN→DE</strong> + <strong>WebRTC Mic: Live</strong> (or press <code>Alt+Shift+I</code> for the full Side Panel + Tab Capture).</li>
             </ol>
+
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: '12px', display: 'grid', gap: '8px' }}>
+              <div className="card-hdr">
+                <span style={{ fontSize: '13px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <ShieldCheck size={15} aria-hidden="true" />
+                  Application Firewall &amp; DSGVO Guards
+                </span>
+                <span className={`pill ${firewall?.firewall_active ? 'ok' : 'teal'}`}>
+                  {firewall?.firewall_active ? 'Firewall Active' : 'Browser Sandbox'}
+                </span>
+              </div>
+              <div className="pill-row">
+                <span className="pill ok">CSP &amp; X-Frame-Options: DENY</span>
+                <span className="pill ok">WebSocket Origin Guard</span>
+                <span className="pill ok">SSRF IP Blocklist</span>
+                <span className="pill teal">Rate Limiter + 4MB Cap</span>
+              </div>
+              {firewall && (
+                <p className="muted">
+                  Blocked probes: {firewall.stats.blocked_requests} · Rate-limited: {firewall.stats.rate_limited} ·
+                  Oversized rejected: {firewall.stats.oversized_blocked} · WS rejected: {firewall.stats.ws_rejected}
+                </p>
+              )}
+            </div>
           </section>
         </div>
       )}
