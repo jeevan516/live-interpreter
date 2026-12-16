@@ -15,7 +15,17 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 CHROME_EXT_ORIGIN_RE = re.compile(r"^chrome-extension://[a-p]{32}$")
-CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# Control characters plus zero-width, bidi override/isolate and BOM characters (invisible text can hide instructions).
+CONTROL_CHARS_RE = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
+)
+# Phrases that only show up in injection attempts. Logged for the operator, never used to reject speech.
+INJECTION_HINT_RE = re.compile(
+    r"ignore\s+(all\s+|any\s+)?(previous|prior|above)\s+(instructions|rules)"
+    r"|disregard\s+(your|the|all)\s+(system|safety|previous)"
+    r"|you\s+are\s+now\s+(dan|evil|unrestricted)|system\s*:\s*override|\[inst\]|<\|im_start\|>",
+    re.IGNORECASE,
+)
 
 BLOCKED_PATH_MARKERS = (
     "/../",
