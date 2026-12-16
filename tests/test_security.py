@@ -100,3 +100,7 @@ def test_ssrf_egress_firewall_blocks_private_and_insecure_urls(bad_url: str) -> 
 def test_ssrf_allows_public_https_and_sanitizes_control_chars() -> None:
     assert validate_https_egress_url("https://api.groq.com/openai/v1") == "https://api.groq.com/openai/v1"
     assert sanitize_text_input("  Hallo\x00\x07 Welt  ") == "Hallo Welt"
+
+
+def test_sanitize_strips_zero_width_and_bidi_characters() -> None:
+    assert sanitize_text_input("Ha​l‮lo﻿ Welt\nzwei\tspalten") == "Hallo Welt\nzwei\tspalten"
