@@ -101,7 +101,7 @@ export function MeetingTestPage(props: Props) {
   const { online, hosted, asrBackend, mtBackend, devices, bridgeStatus } = props;
   const [route, setRoute] = useState<Route>('chrome');
   const serverOk = online && !hosted;
-  const asrOk = serverOk && asrBackend !== 'local-vad-fallback';
+  const asrOk = serverOk && asrBackend !== 'local-vad-fallback' && !asrBackend.includes('loading');
   const mtOk = serverOk && mtBackend.startsWith('opus-mt');
   const host = typeof window !== 'undefined' ? window.location.host : '127.0.0.1:8765';
   const nonDefaultHost = serverOk && host !== '127.0.0.1:8765';

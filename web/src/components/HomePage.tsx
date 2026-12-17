@@ -66,11 +66,11 @@ export function HomePage({ online, hosted, asrBackend, ttsBackend, onTryLive, on
             </div>
           </div>
         </div>
-        <div className={`status-cell ${serverOk && asrBackend !== 'local-vad-fallback' ? 'ok' : serverOk ? 'warn' : 'off'}`}>
+        <div className={`status-cell ${serverOk && asrBackend !== 'local-vad-fallback' && !asrBackend.includes('loading') ? 'ok' : serverOk ? 'warn' : 'off'}`}>
           <span className="status-dot" aria-hidden="true" />
           <div>
             <div className="status-label">Speech recognition</div>
-            <div className="status-value">{serverOk ? (asrBackend === 'local-vad-fallback' ? 'No model installed' : asrBackend) : 'Needs server'}</div>
+            <div className="status-value">{serverOk ? (asrBackend === 'local-vad-fallback' ? 'No model installed' : asrBackend.includes('loading') ? 'Loading model…' : asrBackend) : 'Needs server'}</div>
           </div>
         </div>
         <div className={`status-cell ${serverOk ? 'ok' : 'off'}`}>

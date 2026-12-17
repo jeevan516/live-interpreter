@@ -688,6 +688,8 @@ export function LiveTestPage(props: Props) {
                 <AlertTriangle size={15} aria-hidden="true" />
                 {turn.suppression_reason === 'empty_speech'
                   ? ' No speech was heard. Move closer to the microphone and try again.'
+                  : turn.suppression_reason === 'asr_loading'
+                  ? ' Speech recognition is still loading. Wait a few seconds and try again.'
                   : ` This was ignored on purpose (${turn.suppression_reason}).`}
               </p>
             )}

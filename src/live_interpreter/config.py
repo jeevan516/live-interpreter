@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     interpreter_formality: Literal["sie", "du"] = Field(default="sie")
 
     whisper_model_size: Literal["tiny", "base", "small"] = Field(default="base")
+    asr_warmup_wait_s: float = Field(default=20.0, ge=0.0, le=120.0)
     asr_provider: Literal["auto", "faster_whisper", "openai_compat", "fallback"] = Field(default="auto")
     tts_provider: Literal["auto", "piper", "sapi", "edge_tts", "tone_cue"] = Field(default="auto")
     piper_model_path: str = Field(default="")
