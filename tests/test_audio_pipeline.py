@@ -128,3 +128,102 @@ def test_rest_audio_interpret_and_websocket_pcm_streaming() -> None:
         turn_msg = ws.receive_json()
         assert turn_msg["type"] == "turn"
         assert turn_msg["turn"]["tts_wav_b64"] is not None
+
+
+# --- ASR warm-up race: requests during model loading must wait (bounded) or say "loading", never placeholder text ---
+
+
+def _install_slow_whisper(monkeypatch: pytest.MonkeyPatch, load_s: float) -> None:
+    import sys
+    import time
+    import types
+
+    class _Info:
+        language = "de"
+        language_probability = 0.9
+
+    class _Seg:
+        text = " Guten Tag "
+
+    class SlowModel:
+        def __init__(self, *_a: object, **_k: object) -> None:
+            time.sleep(load_s)
+
+        def transcribe(self, *_a: object, **_k: object) -> tuple[list[_Seg], _Info]:
+            return [_Seg()], _Info()
+
+    mod = types.ModuleType("faster_whisper")
+    mod.WhisperModel = SlowModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "faster_whisper", mod)
+
+
+def _speech() -> DecodedAudio:
+    return DecodedAudio(pcm_s16le=_make_tone_pcm16(400), sample_rate=16000, duration_ms=400.0, rms=0.3)
+
+
+def test_asr_request_during_warmup_waits_for_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import threading
+
+    from live_interpreter.audio_pipeline import AsrRouter
+
+    pytest.importorskip("numpy")
+    _install_slow_whisper(monkeypatch, 0.6)
+    asr = AsrRouter(Settings(asr_provider="auto", asr_warmup_wait_s=10.0))
+    t = threading.Thread(target=asr.warm_up)
+    t.start()
+    try:
+        while not asr.is_loading() and t.is_alive():
+            pass
+        assert asr.available_backend() == "faster-whisper-loading"  # honest, and does not block
+        res = asyncio.run(asr.transcribe(_speech(), "de"))
+    finally:
+        t.join()
+    assert res.provider.startswith("faster-whisper")
+    assert res.text == "Guten Tag"
+    assert asr.available_backend().startswith("faster-whisper:")
+
+
+def test_asr_reports_loading_when_the_wait_is_over(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from live_interpreter.audio_pipeline import ASR_LOADING_PROVIDER, AsrRouter
+
+    _install_slow_whisper(monkeypatch, 1.0)
+    asr = AsrRouter(Settings(asr_provider="auto", asr_warmup_wait_s=0.1))
+    res = asyncio.run(asr.transcribe(_speech(), "de"))
+    assert res.provider == ASR_LOADING_PROVIDER
+    assert res.text == ""  # no placeholder text
+    assert "PCM" not in res.text
+
+
+def test_asr_without_whisper_still_uses_the_labelled_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import builtins
+
+    from live_interpreter.audio_pipeline import AsrRouter
+
+    real_import = builtins.__import__
+
+    def no_whisper(name: str, *a: object, **k: object) -> object:
+        if name == "faster_whisper":
+            raise ImportError(name)
+        return real_import(name, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(builtins, "__import__", no_whisper)
+    asr = AsrRouter(Settings(asr_provider="auto"))
+    res = asyncio.run(asr.transcribe(_speech(), "de"))
+    assert res.provider == "local-vad-fallback"
+    assert asr.available_backend() == "local-vad-fallback"
+
+
+def test_loading_turn_is_suppressed_with_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_slow_whisper(monkeypatch, 1.0)
+    client = TestClient(create_app(Settings(asr_provider="auto", tts_provider="tone_cue", asr_warmup_wait_s=0.1)))
+    wav_b64 = base64.b64encode(encode_pcm16_to_wav_bytes(_make_tone_pcm16(300))).decode("ascii")
+    body = client.post(
+        "/api/interpret/audio", json={"audio_b64": wav_b64, "encoding": "wav", "speaker": "client", "formality": "sie"}
+    ).json()
+    assert body["suppressed"] is True
+    assert body["suppression_reason"] == "asr_loading"
+    assert body["source_text"] == ""

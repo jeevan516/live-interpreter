@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -207,31 +208,45 @@ class EnergyVadChunker:
         return VadFrameResult(speaking=self._in_speech, rms=rms, ready_segment=None)
 
 
+ASR_LOADING_PROVIDER = "asr-loading"
+
+
 class AsrRouter:
     """Privacy-aware ASR provider chain: local faster-whisper -> optional EU Whisper -> fallback."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._whisper_model: object | None = None
-        self._whisper_checked = False
+        # `_whisper_ready` is set only once loading has FINISHED (model loaded, or known to be unavailable).
+        self._whisper_ready = threading.Event()
+        self._load_lock = threading.Lock()
+        if settings.asr_provider in ("openai_compat", "fallback"):
+            self._whisper_ready.set()
 
     def _load_faster_whisper(self) -> object | None:
-        if self._whisper_checked:
+        """Blocking: the first caller loads the model, later callers wait on the lock until it is done."""
+        if self._whisper_ready.is_set():
             return self._whisper_model
-        self._whisper_checked = True
-        if self.settings.asr_provider in ("openai_compat", "fallback"):
-            return None
-        try:
-            from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+        with self._load_lock:
+            if self._whisper_ready.is_set():
+                return self._whisper_model
+            try:
+                from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
-            self._whisper_model = WhisperModel(
-                self.settings.whisper_model_size,
-                device="cpu",
-                compute_type="int8",
-            )
-        except Exception:
-            self._whisper_model = None
+                self._whisper_model = WhisperModel(
+                    self.settings.whisper_model_size,
+                    device="cpu",
+                    compute_type="int8",
+                )
+            except Exception:
+                self._whisper_model = None
+            finally:
+                self._whisper_ready.set()
         return self._whisper_model
+
+    def is_loading(self) -> bool:
+        """True while the local model has not finished loading (non-blocking)."""
+        return not self._whisper_ready.is_set()
 
     def warm_up(self) -> None:
         """Load the Whisper model and run one tiny dummy pass so the first real sentence is not slow."""
@@ -245,14 +260,24 @@ class AsrRouter:
             pass
 
     def available_backend(self) -> str:
-        if self._load_faster_whisper() is not None:
+        if self.is_loading():
+            return "faster-whisper-loading"  # never blocks the health check
+        if self._whisper_model is not None:
             return f"faster-whisper:{self.settings.whisper_model_size}"
         if self.settings.cloud_asr_enabled:
             return "openai-compat-whisper"
         return "local-vad-fallback"
 
     async def transcribe(self, audio: DecodedAudio, language_hint: LangCode | None = None) -> AsrTranscription:
-        model = self._load_faster_whisper()
+        if self.is_loading():
+            # Warm-up (or the first request) is still loading the model: wait for it, but only for a bounded time.
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(self._load_faster_whisper), timeout=self.settings.asr_warmup_wait_s
+                )
+            except asyncio.TimeoutError:
+                return AsrTranscription("", language_hint or "de", 0.0, ASR_LOADING_PROVIDER)
+        model = self._whisper_model
         if model is not None:
             return await asyncio.to_thread(self._transcribe_faster_whisper, model, audio, language_hint)
 

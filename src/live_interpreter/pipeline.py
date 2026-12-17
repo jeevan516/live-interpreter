@@ -634,7 +634,7 @@ class LiveInterpreterEngine:
                 latency_ms=asr_ms,
                 glossary_applied=[],
                 suppressed=True,
-                suppression_reason="empty_speech",
+                suppression_reason="asr_loading" if asr_res.provider == "asr-loading" else "empty_speech",
             )
 
         turn = await self.interpret_text(
