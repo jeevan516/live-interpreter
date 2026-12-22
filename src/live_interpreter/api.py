@@ -31,6 +31,7 @@ from .security import (
     is_allowed_origin,
     sanitize_text_input,
 )
+from .suggestions import suggest_async
 
 
 class InterpretTextRequest(BaseModel):
@@ -76,6 +77,12 @@ class FeedbackRequest(BaseModel):
     latency_ms: float = 0.0
     stage_latencies: dict[str, float] | None = None
     input_mode: Literal["text", "sample", "mic"] = "text"
+
+
+class SuggestRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000, description="English translation of the client turn")
+    source_text: str = Field(default="", max_length=2000)
+    formality: Formality | None = None
 
 
 class TtsRequest(BaseModel):
@@ -209,6 +216,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             include_audio_cue=req.include_audio_cue,
         )
         return asdict(turn)
+
+    async def suggestions_for(turn: object, formality: Formality | None) -> dict[str, object]:
+        res = await suggest_async(
+            text=turn.translated_text,  # type: ignore[attr-defined]
+            source_text=turn.source_text,  # type: ignore[attr-defined]
+            formality=formality or engine.settings.interpreter_formality,
+            cloud_translator=engine.cloud_translator,
+        )
+        return res.as_dict()
+
+    async def turn_message(turn: object) -> dict[str, object]:
+        """WebSocket frame for a turn; client questions and requests also carry suggested replies."""
+        msg: dict[str, object] = {"type": "turn", "turn": asdict(turn)}  # type: ignore[call-overload]
+        if getattr(turn, "speaker", "") == "client" and not getattr(turn, "suppressed", False):
+            msg["suggestions"] = await suggestions_for(turn, getattr(turn, "formality", None))
+        return msg
+
+    @app.post("/api/suggest")
+    async def suggest_replies(req: SuggestRequest) -> dict[str, object]:
+        """Suggested English replies (each with German) for a client question or request."""
+        res = await suggest_async(
+            text=sanitize_text_input(req.text, 2000),
+            source_text=sanitize_text_input(req.source_text, 2000),
+            formality=req.formality or engine.settings.interpreter_formality,
+            cloud_translator=engine.cloud_translator,
+        )
+        return res.as_dict()
 
     @app.post("/api/interpret/audio")
     async def interpret_audio(req: InterpretAudioRequest) -> dict[str, object]:
@@ -387,7 +421,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 formality=msg.get("formality"),
                                 explicit_source_lang=msg.get("explicit_source_lang"),
                             )
-                            await websocket.send_json({"type": "turn", "turn": asdict(turn)})
+                            await websocket.send_json(await turn_message(turn))
                 elif kind == "audio_chunk":
                     spk: SpeakerRole = "user" if msg.get("speaker") == "user" else "client"
                     try:
@@ -412,14 +446,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             explicit_source_lang=msg.get("explicit_source_lang"),
                             is_echo_flagged=bool(msg.get("is_echo_flagged", False)),
                         )
-                        await websocket.send_json({"type": "turn", "turn": asdict(turn)})
+                        await websocket.send_json(await turn_message(turn))
                 elif kind == "backchannel":
                     turn = await engine.trigger_backchannel_spoken(
                         phrase_id=str(msg.get("phrase_id", "")),
                         formality=msg.get("formality"),
                     )
                     if turn:
-                        await websocket.send_json({"type": "turn", "turn": asdict(turn)})
+                        await websocket.send_json(await turn_message(turn))
                     else:
                         await websocket.send_json({"type": "error", "detail": "Unknown phrase_id"})
                 elif kind == "text":
@@ -434,7 +468,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         is_echo_flagged=bool(msg.get("is_echo_flagged", False)),
                         include_audio_cue=bool(msg.get("include_audio_cue", True)),
                     )
-                    await websocket.send_json({"type": "turn", "turn": asdict(turn)})
+                    await websocket.send_json(await turn_message(turn))
                 elif kind == "ping":
                     await websocket.send_json({"type": "pong"})
                 else:

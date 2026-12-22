@@ -37,6 +37,43 @@ Design system: see [DESIGN.md](DESIGN.md).
 ![Light theme, 390 px](docs/screenshots/live-light-390.png)
 ![Without a server](docs/screenshots/live-offline-light-1440.png)
 
+## Chrome side panel: starts the server for you, suggests replies
+
+![Side panel, dark](docs/screenshots/sidepanel-dark-400.png)
+![Side panel, light](docs/screenshots/sidepanel-light-400.png)
+
+**Start on demand (no always-running server).** The side panel asks a small Chrome *native messaging host*
+(`native-host/`, Python standard library only) to start the server when it is not reachable. It shows
+"Starting the interpreter... (first start loads speech models, about 20 s)" with a progress bar and connects by itself.
+It tries once; if it cannot, it says so and offers a Try again button (no silent retry loop). The host only understands
+`start` and `status`; it never runs anything else it is sent. Server output goes to `logs/native-host-server.log`.
+
+One-time setup (per user, no admin rights, nothing system-wide; it writes one `HKCU` registry value and one JSON file):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install_native_host.ps1
+# remove again:
+powershell -ExecutionPolicy Bypass -File .\scripts\install_native_host.ps1 -Uninstall
+```
+
+Needs `uv` and the Python launcher (`py`) or `python` on the PATH. The extension has a fixed ID through the public
+`key` in `chrome-extension/manifest.json`: **`ngfaaeflagppjhidbcijijmpffaiohll`** (the private key was not kept, it is
+only needed to publish in the Chrome Web Store). After pulling this change, reload the unpacked extension in
+`chrome://extensions` once (the ID changes from the old path-based one to the fixed one). If the host is not installed,
+the panel shows the install command and the manual start command, each with a Copy button.
+
+**Suggested replies.** When the client asks a question or makes a request, the panel shows 2 to 3 suggested English
+replies, each with its German in the chosen register (Sie or du). **Say this** sends it through the same path as a typed
+reply (translated and spoken to the other side); **Edit first** puts it in the reply box. `POST /api/suggest`
+(`{text, source_text, formality}` -> `{suggestions: [{en, de}], provider, intent}`) uses an offline intent bank
+(deadline, request, availability, status, confirm, clarify, opinion) with neutral replies that never invent facts or
+dates; it takes about 20 ms. Statements get no suggestions. WebSocket turns of the client carry the same
+`suggestions` field. If you enabled cloud mode (HTTPS LLM from `LLM_API_BASE`/`LLM_API_KEY`), the model may propose the
+replies instead (label `llm:<model>`); its output is treated as untrusted text (sanitized, length-limited, links and markup
+rejected) and any failure falls back to the bank.
+
+Tests: `uv run pytest` (Python) and `node --test tests_js/sidepanel_logic.test.js` (side panel logic, no npm packages).
+
 ## Test it in a real meeting
 
 The app has the same guide with live checks: open http://127.0.0.1:8765/#meeting (nav: **Test in a meeting**).

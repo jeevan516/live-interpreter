@@ -3,81 +3,123 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Live Interpreter HUD</title>
+    <meta name="color-scheme" content="dark light" />
+    <title>Live Interpreter</title>
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
   <body>
+    <a class="skip" href="#text-input">Skip to reply box</a>
+
     <header class="hdr">
       <div class="title-row">
-        <span class="badge-live" id="ws-dot"></span>
         <h1>Live Interpreter</h1>
-        <a class="chip" id="lnk-live" href="http://127.0.0.1:8765/#live" target="_blank" rel="noopener">Try it live</a>
+        <a class="link" id="lnk-live" href="http://127.0.0.1:8765/#live" target="_blank" rel="noopener">Try it live</a>
       </div>
-      <div class="sub" id="ws-status">Connecting to 127.0.0.1:8765…</div>
+      <div id="status" class="status" data-tone="busy" role="status" aria-live="polite">
+        <span id="status-icon" class="status-icon" aria-hidden="true">◐</span>
+        <div class="status-text">
+          <strong id="status-label">Connecting…</strong>
+          <span id="status-detail">127.0.0.1:8765</span>
+        </div>
+        <button id="btn-retry" class="btn btn-sm" type="button" hidden>Try again</button>
+      </div>
+      <div id="start-progress" class="progress" role="progressbar" aria-label="Starting the interpreter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
+        <div id="start-progress-fill" class="progress-fill"></div>
+      </div>
     </header>
 
-    <section class="controls">
-      <div class="row">
-        <button id="btn-tab-capture" class="btn btn-primary" type="button">Capture Meeting Tab</button>
-        <button id="btn-shim-toggle" class="btn btn-secondary" type="button" aria-pressed="false">
-          WebRTC Mic: Off
-        </button>
-      </div>
-
-      <div class="row between">
-        <div class="seg" role="group" aria-label="German style: formal Sie for clients, casual du for your team" title="German style: formal Sie for clients, casual du for your team">
-          <button id="btn-sie" class="seg-btn active" type="button">Formal (Sie)</button>
-          <button id="btn-du" class="seg-btn" type="button">Casual (du)</button>
+    <section id="help" class="help" hidden aria-labelledby="help-title">
+      <h2 id="help-title">Start the interpreter</h2>
+      <p>Pick one. The one-time setup lets this panel start the server for you, only when you need it.</p>
+      <div class="cmd-block">
+        <span class="cmd-label">One-time setup (run in the live-interpreter folder)</span>
+        <div class="cmd-row">
+          <code id="cmd-install"></code>
+          <button class="btn btn-sm" type="button" data-copy="cmd-install">Copy</button>
         </div>
-        <button id="btn-captions-toggle" class="btn btn-sm" type="button" aria-pressed="true">
-          Captions: Auto
-        </button>
-        <label class="voice-toggle">
-          <input id="chk-speak" type="checkbox" checked />
-          <span>Speak aloud</span>
-        </label>
       </div>
-
-      <div class="meter-row">
-        <span>Call audio level</span>
-        <div class="meter-track"><div id="tab-meter-fill" class="meter-fill"></div></div>
-        <button id="btn-mic-setup" class="btn btn-sm" type="button" title="Allow the extension to use your microphone (one time)">
-          Mic Setup
-        </button>
+      <div class="cmd-block">
+        <span class="cmd-label">Or start it by hand</span>
+        <div class="cmd-row">
+          <code id="cmd-manual"></code>
+          <button class="btn btn-sm" type="button" data-copy="cmd-manual">Copy</button>
+        </div>
       </div>
-      <div id="sp-alert" class="alert" hidden></div>
+      <p class="hint" id="copy-note" role="status" aria-live="polite"></p>
     </section>
 
-    <details class="server-cfg">
-      <summary>Server address</summary>
-      <div class="row">
-        <input id="server-host" type="text" aria-label="Server address" value="127.0.0.1:8765" />
-        <button id="btn-save-host" class="btn btn-sm" type="button">Save</button>
+    <section class="toolbar" aria-label="Meeting controls">
+      <button id="btn-tab-capture" class="btn btn-primary" type="button">Capture meeting tab</button>
+      <div class="seg" role="group" aria-label="German style: formal Sie for clients, casual du for your team">
+        <button id="btn-sie" class="seg-btn active" type="button" aria-pressed="true">Sie</button>
+        <button id="btn-du" class="seg-btn" type="button" aria-pressed="false">du</button>
       </div>
-    </details>
-
-    <section class="backchannels">
-      <div class="sec-label" title="Short stock replies that play in German at once">Quick replies in German (instant)</div>
-      <div class="bc-grid" id="bc-grid"></div>
+      <label class="switch">
+        <input id="chk-speak" type="checkbox" checked />
+        <span>Speak aloud</span>
+      </label>
     </section>
+    <div id="sp-alert" class="alert" role="alert" hidden></div>
 
-    <section class="feed" id="feed" aria-live="polite"></section>
+    <main class="feed-wrap">
+      <div id="feed" class="feed" role="log" aria-live="polite" aria-label="Conversation, newest first">
+        <div id="empty" class="empty">
+          <strong>Nothing heard yet.</strong>
+          <span>Open your meeting in this window, press <em>Capture meeting tab</em>, and the other side appears here in English. Or type below.</span>
+        </div>
+      </div>
+      <button id="btn-newest" class="jump" type="button" hidden>New below: jump to newest</button>
+    </main>
+
+    <section class="quick" aria-label="Quick replies in German, played at once">
+      <span class="quick-label" id="quick-label">Quick replies (German, instant)</span>
+      <div class="bc-grid" id="bc-grid" role="group" aria-labelledby="quick-label"></div>
+    </section>
 
     <footer class="composer">
-      <button id="btn-ptt" class="btn btn-ptt" type="button">
-        Hold and speak English: the other side hears German
+      <button id="btn-ptt" class="btn btn-ptt" type="button" aria-describedby="ptt-help">
+        <span class="ptt-icon" aria-hidden="true">●</span>
+        <span class="ptt-main">Hold to speak English</span>
       </button>
+      <span id="ptt-help" class="hint">The other side hears German. Space bar works too.</span>
       <form id="text-form" class="form-row">
-        <select id="speaker-select" aria-label="Speaker">
-          <option value="client">Client (DE)</option>
+        <label class="sr-only" for="speaker-select">Who is speaking</label>
+        <select id="speaker-select">
           <option value="user" selected>You (EN)</option>
+          <option value="client">Client (DE)</option>
         </select>
-        <input id="text-input" type="text" placeholder="Type English reply or test DE text…" />
+        <label class="sr-only" for="text-input">Reply text</label>
+        <input id="text-input" type="text" autocomplete="off" placeholder="Type an English reply" />
         <button class="btn btn-send" type="submit">Send</button>
       </form>
     </footer>
 
+    <details class="settings">
+      <summary>Settings</summary>
+      <div class="settings-body">
+        <div class="field">
+          <label for="server-host">Server address</label>
+          <div class="row">
+            <input id="server-host" type="text" value="127.0.0.1:8765" />
+            <button id="btn-save-host" class="btn btn-sm" type="button">Save</button>
+          </div>
+        </div>
+        <div class="row wrap">
+          <button id="btn-shim-toggle" class="btn btn-sm" type="button" aria-pressed="false">WebRTC mic: off</button>
+          <button id="btn-captions-toggle" class="btn btn-sm" type="button" aria-pressed="true">Captions: auto</button>
+          <button id="btn-mic-setup" class="btn btn-sm" type="button">Mic setup</button>
+        </div>
+        <div class="meter-row">
+          <span id="meter-label">Call audio level</span>
+          <div class="meter-track" role="meter" aria-labelledby="meter-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter">
+            <div id="tab-meter-fill" class="meter-fill"></div>
+          </div>
+        </div>
+      </div>
+    </details>
+
     <script src="audio_utils.js"></script>
+    <script src="sidepanel_logic.js"></script>
     <script src="sidepanel.js"></script>
   </body>
 </html>
