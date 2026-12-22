@@ -24,7 +24,6 @@ from .config import Settings
 from .desktop_bridge import DesktopAudioBridge
 from .feedback import FeedbackStore
 from .pipeline import Formality, LangCode, LiveInterpreterEngine, SpeakerRole
-from .suggestions import suggest_async
 from .security import (
     FirewallStats,
     SecurityFirewallMiddleware,
@@ -32,6 +31,7 @@ from .security import (
     is_allowed_origin,
     sanitize_text_input,
 )
+from .suggestions import suggest_async
 
 
 class InterpretTextRequest(BaseModel):

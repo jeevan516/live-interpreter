@@ -95,7 +95,11 @@ BANK: dict[str, list[_Reply]] = {
     ],
     "confirm": [
         ("Yes, that works for me.", "Ja, das passt für mich.", "Ja, das passt für mich."),
-        ("No, that does not work for me.", "Nein, das passt für mich leider nicht.", "Nein, das passt für mich leider nicht."),
+        (
+            "No, that does not work for me.",
+            "Nein, das passt für mich leider nicht.",
+            "Nein, das passt für mich leider nicht.",
+        ),
         (
             "Let me check and get back to you.",
             "Ich prüfe das und melde mich bei Ihnen.",
@@ -354,7 +358,10 @@ async def llm_suggestions(
         "max_tokens": 400,
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": f"<speech>{clean_de or clean_en}</speech>\n<translation>{clean_en}</translation>"},
+            {
+                "role": "user",
+                "content": f"<speech>{clean_de or clean_en}</speech>\n<translation>{clean_en}</translation>",
+            },
         ],
     }
     try:

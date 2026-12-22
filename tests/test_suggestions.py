@@ -27,12 +27,20 @@ from live_interpreter.suggestions import (
     [
         ("Bis wann können Sie das fertigstellen?", "By when can you finish this?", "deadline"),
         ("Wann ist das Feature fertig", "When is the feature ready", "deadline"),
-        ("Haben Sie morgen Zeit für ein kurzes Meeting?", "Do you have time for a short meeting tomorrow?", "availability"),
+        (
+            "Haben Sie morgen Zeit für ein kurzes Meeting?",
+            "Do you have time for a short meeting tomorrow?",
+            "availability",
+        ),
         ("Können wir das Meeting auf Donnerstag verschieben?", "Can we move the meeting to Thursday?", "availability"),
         ("Wie ist der Stand beim Ticket?", "What is the status of the ticket?", "status"),
         ("Wie weit seid ihr mit dem Deployment?", "How far are you with the deployment?", "status"),
         ("Können Sie mir bitte die Spezifikation schicken?", "Can you send me the specification?", "request"),
-        ("Können wir das Ticket heute noch im Sprint deployen?", "Can we deploy the ticket in the sprint today?", "request"),
+        (
+            "Können wir das Ticket heute noch im Sprint deployen?",
+            "Can we deploy the ticket in the sprint today?",
+            "request",
+        ),
         ("Ist das so in Ordnung für Sie?", "Is that okay with you?", "confirm"),
         ("Haben Sie das verstanden?", "Did you understand that?", "confirm"),
         ("Was denken Sie über den Vorschlag?", "What do you think about the proposal?", "opinion"),
@@ -60,7 +68,10 @@ def test_intent_detection_english_only(english: str, intent: str) -> None:
 
 def test_denglisch_question() -> None:
     # mixed German and English wording, no question mark (speech recognition often drops it)
-    assert detect_intent("Can we deploy the ticket in the sprint?", "Können wir das Ticket im Sprint deployen") == "request"
+    assert (
+        detect_intent("Can we deploy the ticket in the sprint?", "Können wir das Ticket im Sprint deployen")
+        == "request"
+    )
     assert detect_intent("When does the deployment go live?", "Wann geht das Deployment live") == "deadline"
     assert detect_intent("Is the Review done?", "Ist das Review schon done?") == "confirm"
 
@@ -68,7 +79,10 @@ def test_denglisch_question() -> None:
 @pytest.mark.parametrize(
     ("source", "english"),
     [
-        ("Wir haben die Freigabe vom Fachbereich erhalten.", "We have received the approval from the business department."),
+        (
+            "Wir haben die Freigabe vom Fachbereich erhalten.",
+            "We have received the approval from the business department.",
+        ),
         ("Das Meeting ist morgen um zehn.", "The meeting is tomorrow at ten."),
         ("Danke, das war sehr hilfreich.", "Thank you, that was very helpful."),
         ("Der Release ist fertig und deployed.", "The release is done and deployed."),

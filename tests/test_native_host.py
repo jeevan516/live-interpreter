@@ -109,7 +109,9 @@ def test_extra_fields_cannot_change_the_command(tmp_path: Path) -> None:
     assert rec.launched == [8765]  # only the port is taken from a message
 
 
-@pytest.mark.parametrize(("given", "expected"), [(8767, 8767), (80, 8765), (70000, 8765), ("8767", 8765), (True, 8765), (None, 8765)])
+@pytest.mark.parametrize(
+    ("given", "expected"), [(8767, 8767), (80, 8765), (70000, 8765), ("8767", 8765), (True, 8765), (None, 8765)]
+)
 def test_port_is_validated(given: object, expected: int) -> None:
     assert host.valid_port(given) == expected
 

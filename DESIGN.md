@@ -40,6 +40,24 @@ Skip link, visible 3 px focus ring, labelled inputs, `role=radiogroup` / `tablis
 status never by colour alone (text + sr-only suffix), AA contrast in both themes, targets >= 38 px,
 `prefers-reduced-motion` disables every animation (only transform/opacity animate otherwise).
 
+## Chrome side panel (`chrome-extension/sidepanel.*`, 360 to 420 px wide)
+Same tokens as above (ink-navy dark / warm paper light, following the OS; amber = what you do, teal = the other side's
+translation), system fonts only, no external requests.
+- Top to bottom: title and "Try it live", **status strip**, optional start help, toolbar (Capture meeting tab, Sie/du,
+  Speak aloud), conversation, quick replies, **Hold to speak English** button (52 px, amber), reply box, collapsed Settings
+  (server address, WebRTC mic, captions, mic setup, call audio level).
+- Status strip always has an icon shape plus text (Connected / Starting the interpreter / Server is off / Offline /
+  Could not start), never colour alone; `role=status`. Starting shows a progress bar that never reaches 100 % before the
+  server really answers. The start help (install and manual command with Copy buttons) appears only when the user must act.
+- Conversation: newest on top (`role=log`), source in muted small text, translation in 19 px bold; a "jump to newest"
+  button appears when the user scrolled away. The latest client question carries the **suggested replies**: amber chips
+  (English reply, German below in teal, provider label "Offline reply bank" or the cloud model), **Say this** and
+  **Edit first**. Older suggestions disappear when a new client turn arrives; changing Sie/du refreshes them.
+- Accessibility: skip link, 3 px focus ring, all targets at least 38 px, labelled inputs, buttons that act on a reply have
+  descriptive `aria-label`s, toggle state in `aria-pressed` plus a check mark, `prefers-reduced-motion` removes all motion,
+  Space bar acts as push-to-talk when no control has focus.
+- Honesty: suggestions are neutral and never state facts, dates or numbers; the label says where they came from.
+
 ## Honesty rules for the live test
 - No mic path without the local server (audio never goes to a cloud service; no Web Speech API).
 - Without the server (GitHub Pages) only typed/sample text works, labelled "browser demo": a short phrase list plus

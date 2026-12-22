@@ -72,9 +72,7 @@ def launch_server(port: int) -> None:
     flags = 0
     if sys.platform == "win32":
         flags = (
-            subprocess.CREATE_NO_WINDOW
-            | subprocess.DETACHED_PROCESS
-            | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+            subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
         )
     with open(LOG_DIR / "native-host-server.log", "ab") as log:  # noqa: PTH123
         subprocess.Popen(  # noqa: S603 - fixed argument list, no message content
