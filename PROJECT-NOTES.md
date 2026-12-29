@@ -54,19 +54,20 @@ _Last updated: 29 Dec 2026_
 | Model first token, median of 10 (5 questions × 2) | 97 ms |
 | First streamed German text, median | 77 ms |
 | Full guarded model answer, median | 784 ms |
-| `qwen2.5:7b-instruct` pull | not possible: the bridge has no `/api/pull` (HTTP 404); manual commands documented |
+| `qwen2.5:7b-instruct` (Q4_K_M, llama-server on :12437, second bridge on :11435) | downloaded via `llama-server -hf` (ready in 120 s); `.env` points `LOCAL_LLM_BASE`/`LOCAL_LLM_MODEL` at it |
+| Qwen 7B, same 5 questions (`scripts/bench_answers.py`) | median first token 591 ms, first line 672 ms, full answer 2,035 ms (first, cold question 3,948 ms); instant facts answer max 0.6 ms |
+| Answer quality with Qwen 7B | better German than the 1.7B ("Ich nutze nun kurze Sprints"), but one register slip ("Manchmal planen Sie zu viel" instead of "plane ich"): first-person checks still needed |
 | Answer quality with the 1.7B model | grounded but with word mistakes (e.g. "kurze Sprünge" for "short sprints"); the guard cannot catch wrong wording, only invented facts |
 
 ## Future engineering
 
-- Run `qwen2.5:7b-instruct` (or similar 7B) locally and compare answer quality and latency with the 1.7B model on the
-  same 5 questions.
+- Catch first-person slips ("planen Sie" in my own answer) in the guard; Qwen 7B made one in 5 answers.
+- Qwen 7B needs ~5 GB on a 16 GB Mac; start it only before calls (or move it to the Windows PC if it has a GPU).
 - Test in a real Meet/Teams call end to end (tab capture → question detection → read-aloud) and tune question
   detection on real speech-recognition output (missing question marks, split sentences).
 - Embedding-based fact matching (mxbai-embed-large is already available locally) instead of keyword overlap.
 - A grammar check of model sentences (e.g. a German-to-English back-translation compare) to catch wrong words.
 - Remember which suggested answer I picked, to rank answers better next time.
-- Rebuild the slide deck with the briefing/read-aloud results.
 
 ## Update log
 
@@ -75,3 +76,4 @@ _Last updated: 29 Dec 2026_
   honest fallbacks), loopback-only local model with streaming, cloud locked while a briefing is active, read-aloud view
   in the side panel and a Briefings page in the web app. 186 + 21 + 7 tests pass; median full answer 784 ms with
   spark-x2.5-1.7b.
+- 29 Dec 2026: Qwen 2.5 7B served locally (llama-server :12437 + bridge :11435); bench on 5 made-up questions: median first line 672 ms, full answer 2,035 ms; better German than the 1.7B model, one Sie/ich slip.
