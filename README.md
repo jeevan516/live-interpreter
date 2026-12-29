@@ -123,7 +123,7 @@ API: `GET/POST /api/briefings`, `GET/PUT/DELETE /api/briefings/{id}`, `POST /api
 `POST /api/answer` (`{text, source_text, formality, use_model}`), `GET /api/local-llm/status`. WebSocket client turns
 carry `answer` while a briefing is active, followed by `answer_draft` and `answer` frames from the local model.
 
-Tests: `uv run pytest`, `node --test tests_js/`, `cd web && npm test`.
+Tests: `uv run pytest`, `node --test tests_js/*.test.js`, `cd web && npm test`.
 
 ## Test it in a real meeting
 

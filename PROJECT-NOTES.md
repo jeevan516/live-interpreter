@@ -47,7 +47,7 @@ _Last updated: 29 Dec 2026_
 | What | Result (29 Dec 2026, this Mac) |
 |---|---|
 | Python tests (`uv run pytest`) | 186 passed, 2 skipped (was 107 passed, 2 skipped; +79 for briefings, answers, guard, local model, API, WebSocket, cloud lock) |
-| Side panel logic (`node --test tests_js/`) | 21 pass (was 11) |
+| Side panel logic (`node --test tests_js/*.test.js`) | 21 pass (was 11) |
 | Web tests (`npm test`) | 7 pass (was 5); `npm run lint`, `npm run build`, `npm audit` (0 vulnerabilities) pass |
 | Local model serving answers | `spark-x2.5-1.7b` (llama.cpp behind an Ollama-compatible bridge on 127.0.0.1:11434) |
 | Instant facts answer (no model), 10 questions | max 0.7 ms |
