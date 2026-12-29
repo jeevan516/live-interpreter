@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, BarChart3, Home, Languages, LayoutGrid, Mic, ShieldCheck, Users } from 'lucide-react';
+import { Activity, BarChart3, BookOpen, Home, Languages, LayoutGrid, Mic, ShieldCheck, Users } from 'lucide-react';
 import {
   deleteGlossary,
   fetchAnalytics,
@@ -26,6 +26,7 @@ import {
   type SessionAnalytics,
   type SpeakerRole,
 } from './api';
+import { BriefingsPage } from './components/BriefingsPage';
 import { DashboardView } from './components/DashboardView';
 import { HomePage } from './components/HomePage';
 import { MeetingTestPage } from './components/MeetingTestPage';
@@ -41,9 +42,16 @@ import {
   simulateLocalInterpretation,
 } from './localFallback';
 
-type ViewMode = 'home' | 'live' | 'meeting' | 'landing' | 'dashboard';
+type ViewMode = 'home' | 'live' | 'meeting' | 'landing' | 'dashboard' | 'briefings';
 
-const VIEW_HASH: Record<ViewMode, string> = { home: '', live: '#live', meeting: '#meeting', landing: '#how', dashboard: '#dashboard' };
+const VIEW_HASH: Record<ViewMode, string> = {
+  home: '',
+  live: '#live',
+  meeting: '#meeting',
+  landing: '#how',
+  dashboard: '#dashboard',
+  briefings: '#briefings',
+};
 
 function viewFromHash(): ViewMode {
   const h = typeof window === 'undefined' ? '' : window.location.hash;
@@ -51,6 +59,7 @@ function viewFromHash(): ViewMode {
   if (h === '#meeting') return 'meeting';
   if (h === '#how') return 'landing';
   if (h === '#dashboard') return 'dashboard';
+  if (h === '#briefings') return 'briefings';
   return 'home';
 }
 
@@ -310,6 +319,10 @@ export default function App() {
             <LayoutGrid size={14} aria-hidden="true" />
             How it works
           </button>
+          <button type="button" className={`nav-tab ${view === 'briefings' ? 'active' : ''}`} aria-current={view === 'briefings' ? 'page' : undefined} onClick={() => setView('briefings')}>
+            <BookOpen size={14} aria-hidden="true" />
+            Briefings
+          </button>
           <button type="button" className={`nav-tab ${view === 'dashboard' ? 'active' : ''}`} aria-current={view === 'dashboard' ? 'page' : undefined} onClick={() => setView('dashboard')}>
             <BarChart3 size={14} aria-hidden="true" />
             Dashboard
@@ -372,6 +385,8 @@ export default function App() {
             onRecheck={() => void connect()}
             onGlossaryChanged={() => void fetchGlossary().then(setGlossary).catch(() => {})}
           />
+        ) : view === 'briefings' ? (
+          <BriefingsPage online={online && !HOSTED} formality={formality} />
         ) : view === 'landing' ? (
           <LandingPage
             formality={formality}

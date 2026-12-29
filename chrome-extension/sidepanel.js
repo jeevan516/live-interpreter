@@ -14,6 +14,11 @@ const renderedIds = new Set();
 const conn = { phase: "connecting", startedAt: 0, autoStarts: 0, error: "", detail: "", everConnected: false };
 let startTimer = null;
 let lastClient = null; // { turn } of the newest client turn, used to refresh suggestions when Sie/du changes
+let uiLang = "en";
+// Briefings live on the local server (data/briefings, gitignored). Read-aloud choice is remembered per briefing.
+const briefing = { list: [], activeId: null, editingId: null, readAloud: false, choices: {}, model: "" };
+// What the read-aloud view shows: the latest client question and its answers.
+const ra = { turnId: null, turn: null, data: null, index: 0, navigated: false };
 
 const el = (id) => document.getElementById(id);
 
@@ -47,7 +52,10 @@ function syncUiFromState(state) {
   el("btn-du")?.classList.toggle("active", formality === "du");
   el("btn-sie")?.setAttribute("aria-pressed", String(formality === "sie"));
   el("btn-du")?.setAttribute("aria-pressed", String(formality === "du"));
-  if (lastClient && lastClient.formality !== formality) void refreshSuggestions();
+  if (lastClient && lastClient.formality !== formality) {
+    void refreshSuggestions();
+    if (briefing.activeId && ra.turn) void refreshAnswer(ra.turn);
+  }
 
   const shimBtn = el("btn-shim-toggle");
   if (shimBtn) {
@@ -170,6 +178,7 @@ function openSocket() {
     conn.everConnected = true;
     conn.autoStarts = 0;
     setPhase("connected", { detail: `Local server ${BRIDGE_HOST}` });
+    void loadBriefings();
   };
   sock.onclose = () => {
     if (ws !== sock) return;
@@ -190,7 +199,11 @@ function openSocket() {
         conn.detail = `Speech: ${msg.asr_backend || "ready"} · ${msg.privacy_mode || "local-only"}`;
         renderConnection();
       } else if (msg.type === "turn" && msg.turn) {
-        appendTurn(msg.turn, msg.suggestions);
+        appendTurn(msg.turn, msg.suggestions, msg.answer);
+      } else if (msg.type === "answer_draft") {
+        onAnswerDraft(msg);
+      } else if (msg.type === "answer") {
+        onAnswerFinal(msg);
       }
     } catch {
       // Ignore malformed frame
@@ -291,7 +304,7 @@ async function refreshSuggestions() {
   if (lastClient && lastClient.turn === turn && card.isConnected) renderSuggestions(card, payload);
 }
 
-function appendTurn(turn, suggestionsPayload) {
+function appendTurn(turn, suggestionsPayload, answerPayload) {
   if (!turn || turn.suppressed) return;
   if (turn.turn_id && renderedIds.has(turn.turn_id)) return;
   if (turn.turn_id) renderedIds.add(turn.turn_id);
@@ -329,7 +342,10 @@ function appendTurn(turn, suggestionsPayload) {
   if (Logic.wantsSuggestions(turn)) {
     clearOldSuggestions();
     lastClient = { turn, card, formality };
-    if (Logic.normalizeSuggestions(suggestionsPayload)) renderSuggestions(card, suggestionsPayload);
+    if (briefing.activeId) {
+      if (answerPayload !== undefined) showAnswer(turn, answerPayload, card);
+      else void refreshAnswer(turn, card);
+    } else if (Logic.normalizeSuggestions(suggestionsPayload)) renderSuggestions(card, suggestionsPayload);
     else void fetchSuggestions(turn).then((p) => card.isConnected && lastClient?.turn === turn && renderSuggestions(card, p));
   }
 
@@ -515,6 +531,430 @@ function setupPtt() {
   });
 }
 
+
+// ---------------------------------------------------------------- UI language (EN/DE labels)
+
+function applyUiLang() {
+  for (const node of document.querySelectorAll("[data-i18n]")) {
+    node.textContent = Logic.t(uiLang, node.dataset.i18n);
+  }
+  const btn = el("btn-ui-lang");
+  btn.textContent = uiLang === "en" ? "DE" : "EN";
+  btn.setAttribute("aria-label", uiLang === "en" ? "Switch labels to German / Deutsch" : "Beschriftung auf Englisch / English");
+  document.documentElement.lang = uiLang;
+  renderBriefingStatus();
+  if (ra.data && ra.turn) renderReadAloud();
+}
+
+// ---------------------------------------------------------------- briefings (local server only)
+
+async function api(path, options = {}) {
+  const resp = await fetch(`http://${BRIDGE_HOST}${path}`, options);
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(typeof body.detail === "string" ? body.detail : `HTTP ${resp.status}`);
+  return body;
+}
+
+const jsonBody = (method, data) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+
+function briefingNote(text) {
+  el("briefing-note").textContent = text || "";
+}
+
+async function loadBriefings() {
+  try {
+    const res = await api("/api/briefings");
+    briefing.list = res.briefings || [];
+    briefing.activeId = res.active_id || null;
+  } catch {
+    return;
+  }
+  try {
+    const st = await api("/api/local-llm/status");
+    briefing.model = st.available ? st.model : "";
+  } catch {
+    briefing.model = "";
+  }
+  renderBriefingSelect();
+  setReadAloud(Logic.readAloudDefault(Boolean(briefing.activeId), briefing.choices[briefing.activeId]));
+}
+
+function renderBriefingSelect() {
+  const sel = el("briefing-select");
+  sel.replaceChildren();
+  const none = document.createElement("option");
+  none.value = "";
+  none.dataset.i18n = "noBriefing";
+  none.textContent = Logic.t(uiLang, "noBriefing");
+  sel.appendChild(none);
+  for (const b of briefing.list) {
+    const opt = document.createElement("option");
+    opt.value = b.id;
+    const kind = b.kind === "interview" ? Logic.t(uiLang, "jobInterview") : Logic.t(uiLang, "clientCall");
+    opt.textContent = `${b.title} · ${kind} · ${b.facts_count}`;
+    sel.appendChild(opt);
+  }
+  sel.value = briefing.activeId || "";
+  el("btn-briefing-edit").hidden = !briefing.activeId;
+  renderBriefingStatus();
+}
+
+function renderBriefingStatus() {
+  const bar = document.querySelector(".briefing-bar");
+  bar.dataset.active = String(Boolean(briefing.activeId));
+  const status = el("briefing-status");
+  if (!briefing.activeId) {
+    status.textContent = Logic.t(uiLang, "activeNone");
+    return;
+  }
+  const model = briefing.model ? `${Logic.t(uiLang, "localModel")}: ${briefing.model}` : `${Logic.t(uiLang, "localModel")}: –`;
+  status.textContent = `${Logic.t(uiLang, "activeLocal")} ${model}`;
+}
+
+async function selectBriefing(id) {
+  try {
+    const res = await api("/api/briefings/active", jsonBody("POST", { id: id || null }));
+    briefing.activeId = res.active_id || null;
+  } catch (e) {
+    showAlert(`Briefing: ${e.message}`);
+    return;
+  }
+  ra.turnId = null;
+  ra.turn = null;
+  ra.data = null;
+  renderBriefingSelect();
+  setReadAloud(Logic.readAloudDefault(Boolean(briefing.activeId), briefing.choices[briefing.activeId]));
+}
+
+function editorKind() {
+  return document.querySelector('input[name="briefing-kind"]:checked')?.value || "interview";
+}
+
+function openEditor(b) {
+  briefing.editingId = b ? b.id : null;
+  el("briefing-editor").hidden = false;
+  el("briefing-title").value = b ? b.title : "";
+  el("briefing-text").value = "";
+  el("briefing-files").value = "";
+  for (const r of document.querySelectorAll('input[name="briefing-kind"]')) r.checked = r.value === (b ? b.kind : "interview");
+  el("briefing-facts-box").hidden = !b;
+  el("briefing-facts").value = b ? (b.facts || []).join("\n") : "";
+  briefingNote("");
+  el("briefing-title").focus();
+}
+
+function closeEditor() {
+  el("briefing-editor").hidden = true;
+  briefing.editingId = null;
+}
+
+async function submitBriefingForm(e) {
+  e.preventDefault();
+  const files = Array.from(el("briefing-files").files || []);
+  const form = { kind: editorKind(), title: el("briefing-title").value, text: el("briefing-text").value, files };
+  const errors = Logic.validateBriefingForm(briefing.editingId ? { ...form, text: form.text || " x", files } : form);
+  if (errors.length) {
+    briefingNote(errors.join(" · "));
+    return;
+  }
+  try {
+    let b;
+    if (!briefing.editingId) {
+      b = (await api("/api/briefings", jsonBody("POST", { kind: form.kind, title: form.title, text: form.text }))).briefing;
+      briefing.editingId = b.id;
+    } else {
+      b = (await api(`/api/briefings/${briefing.editingId}`, jsonBody("PUT", { kind: form.kind, title: form.title }))).briefing;
+      if (form.text.trim()) {
+        b = (await api(`/api/briefings/${b.id}/text`, jsonBody("POST", { text: form.text, name: "Pasted text" }))).briefing;
+      }
+    }
+    for (const file of files) {
+      const data = new FormData();
+      data.append("file", file, file.name);
+      b = (await api(`/api/briefings/${b.id}/files`, { method: "POST", body: data })).briefing;
+    }
+    el("briefing-text").value = "";
+    el("briefing-files").value = "";
+    el("briefing-facts-box").hidden = false;
+    el("briefing-facts").value = (b.facts || []).join("\n");
+    briefingNote(`${b.facts.length} facts. Check them, then press "${Logic.t(uiLang, "useForCall")}".`);
+    await loadBriefings();
+  } catch (err) {
+    briefingNote(err.message);
+  }
+}
+
+async function saveFacts() {
+  if (!briefing.editingId) return null;
+  const facts = Logic.factsFromText(el("briefing-facts").value);
+  const res = await api(`/api/briefings/${briefing.editingId}`, jsonBody("PUT", { facts, title: el("briefing-title").value, kind: editorKind() }));
+  el("briefing-facts").value = res.briefing.facts.join("\n");
+  return res.briefing;
+}
+
+// ---------------------------------------------------------------- read-aloud view
+
+function setReadAloud(on) {
+  briefing.readAloud = Boolean(on);
+  const btn = el("btn-readaloud");
+  btn.setAttribute("aria-pressed", String(briefing.readAloud));
+  btn.hidden = !briefing.activeId;
+  document.body.classList.toggle("readaloud-on", briefing.readAloud);
+  el("readaloud").hidden = !briefing.readAloud;
+  renderReadAloud();
+}
+
+function questionSides(turn) {
+  return turn.source_lang === "de"
+    ? { text: turn.translated_text, source_text: turn.source_text }
+    : { text: turn.source_text, source_text: turn.translated_text };
+}
+
+function showAnswer(turn, payload, card) {
+  const data = Logic.normalizeAnswer(payload, uiLang);
+  if (!data) return; // a statement: keep showing the last question
+  ra.turnId = turn.turn_id;
+  ra.turn = turn;
+  ra.data = data;
+  ra.index = 0;
+  ra.navigated = false;
+  el("ra-draft").hidden = true;
+  renderReadAloud();
+  if (card) renderAnswerInFeed(card, data);
+}
+
+async function refreshAnswer(turn, card) {
+  const sides = questionSides(turn);
+  try {
+    const instant = await api("/api/answer", jsonBody("POST", { ...sides, formality, use_model: false }));
+    if (lastClient?.turn !== turn) return;
+    showAnswer(turn, instant.answer, card);
+    if (!instant.answer || !instant.answer.facts_used?.length) return;
+    const full = await api("/api/answer", jsonBody("POST", { ...sides, formality, use_model: true }));
+    if (Logic.acceptAnswerFrame(ra.turnId, turn.turn_id)) onAnswerFinal({ turn_id: turn.turn_id, answer: full.answer });
+  } catch {
+    // no answer: the feed still shows the translation
+  }
+}
+
+function onAnswerDraft(msg) {
+  if (!Logic.acceptAnswerFrame(ra.turnId, msg.turn_id) || ra.navigated) return;
+  const lines = Array.isArray(msg.lines) ? msg.lines.filter((l) => typeof l === "string") : [];
+  const box = el("ra-draft");
+  box.hidden = !lines.length;
+  box.textContent = lines.length ? `${Logic.t(uiLang, "drafting")} ${lines.join(" ")}` : "";
+}
+
+function onAnswerFinal(msg) {
+  if (!Logic.acceptAnswerFrame(ra.turnId, msg.turn_id)) return;
+  const data = Logic.normalizeAnswer(msg.answer, uiLang);
+  el("ra-draft").hidden = true;
+  if (!data) return;
+  const keep = ra.navigated ? ra.data?.items[ra.index]?.de : null;
+  ra.data = data;
+  const found = keep ? data.items.findIndex((it) => it.de === keep) : -1;
+  ra.index = found >= 0 ? found : 0;
+  renderReadAloud();
+  const card = lastClient?.turn?.turn_id === msg.turn_id ? lastClient.card : null;
+  if (card?.isConnected) renderAnswerInFeed(card, data);
+}
+
+function renderReadAloud() {
+  const has = Boolean(ra.data);
+  el("ra-waiting").hidden = has;
+  for (const sel of [".ra-question", ".ra-answer"]) document.querySelector(sel).hidden = !has;
+  if (!has) return;
+  const data = ra.data;
+  const item = data.items[ra.index] || data.items[0];
+  el("ra-q-de").textContent = data.question.de || data.question.en;
+  el("ra-q-en").textContent = data.question.de ? data.question.en : "";
+  el("ra-kind").hidden = !data.kindLabel;
+  el("ra-kind").textContent = data.kindLabel;
+  const source = item.source === "model" ? data.providerLabel : item.source === "facts" ? Logic.t(uiLang, "fromBriefing") : Logic.t(uiLang, "notCovered");
+  el("ra-source").textContent = source;
+  document.querySelector(".ra-answer").dataset.source = item.source;
+  const list = el("ra-lines");
+  list.replaceChildren();
+  for (const line of item.lines.length ? item.lines : Logic.splitClauses(item.de)) {
+    const li = document.createElement("li");
+    li.textContent = line;
+    list.appendChild(li);
+  }
+  el("ra-en").textContent = item.en;
+  const points = el("ra-points");
+  points.replaceChildren();
+  for (const p of item.keyPoints) {
+    const li = document.createElement("li");
+    li.textContent = p;
+    points.appendChild(li);
+  }
+  el("ra-points-wrap").hidden = !item.keyPoints.length;
+  el("ra-count").textContent = `${ra.index + 1} / ${data.items.length}`;
+  el("ra-prev").disabled = data.items.length < 2;
+  el("ra-next").disabled = data.items.length < 2;
+}
+
+function moveAnswer(action) {
+  if (!ra.data) return;
+  const n = ra.data.items.length;
+  if (action === "next") ra.index = Logic.cycleIndex(ra.index, 1, n);
+  else if (action === "prev") ra.index = Logic.cycleIndex(ra.index, -1, n);
+  else if (action.startsWith("pick:")) {
+    const i = Number(action.slice(5));
+    if (i >= n) return;
+    ra.index = i;
+  }
+  ra.navigated = true;
+  renderReadAloud();
+}
+
+/** Speak the German answer: into the call when the WebRTC mic is on, otherwise only for you to hear. */
+async function sayGerman(text) {
+  if (!text) return;
+  try {
+    const res = await api("/api/tts", jsonBody("POST", { text, lang: "de" }));
+    if (shimEnabled && res.audio_b64) {
+      chrome.runtime.sendMessage({ type: "INJECT_CALL_AUDIO", wavB64: res.audio_b64 }).catch(() => {});
+      return;
+    }
+    speakTurnAudio({ text, lang: "de", wavB64: res.audio_b64, provider: res.tts_provider, enabled: true });
+  } catch {
+    speakTurnAudio({ text, lang: "de", wavB64: null, provider: "", enabled: true });
+  }
+}
+
+/** With read-aloud off, the answers show in the conversation like suggested replies. */
+function renderAnswerInFeed(card, data) {
+  card.querySelector(".suggest")?.remove();
+  const box = document.createElement("section");
+  box.className = "suggest";
+  box.setAttribute("aria-label", "Suggested answers from your briefing");
+  const head = document.createElement("div");
+  head.className = "suggest-head";
+  const h = document.createElement("strong");
+  h.textContent = Logic.t(uiLang, "answer");
+  const src = document.createElement("span");
+  src.textContent = data.providerLabel;
+  head.append(h, src);
+  box.appendChild(head);
+  for (const item of data.items) {
+    const chip = document.createElement("div");
+    chip.className = "chip";
+    const de = document.createElement("div");
+    de.className = "chip-en";
+    de.lang = "de";
+    de.textContent = item.de;
+    const en = document.createElement("div");
+    en.className = "chip-de";
+    en.lang = "en";
+    en.textContent = item.en;
+    const say = document.createElement("button");
+    say.type = "button";
+    say.className = "btn chip-say";
+    say.textContent = Logic.t(uiLang, "sayThis");
+    say.setAttribute("aria-label", `${Logic.t(uiLang, "sayThis")}: ${item.de}`);
+    say.addEventListener("click", () => void sayGerman(item.de));
+    const actions = document.createElement("div");
+    actions.className = "chip-actions";
+    actions.appendChild(say);
+    chip.append(de, en, actions);
+    box.appendChild(chip);
+  }
+  card.appendChild(box);
+}
+
+function setupBriefingUi() {
+  el("briefing-select").addEventListener("change", (e) => void selectBriefing(e.target.value));
+  el("btn-briefing-new").addEventListener("click", () => openEditor(null));
+  el("btn-briefing-edit").addEventListener("click", async () => {
+    if (!briefing.activeId) return;
+    try {
+      openEditor((await api(`/api/briefings/${briefing.activeId}`)).briefing);
+    } catch (e) {
+      showAlert(e.message);
+    }
+  });
+  el("btn-briefing-close").addEventListener("click", closeEditor);
+  el("briefing-form").addEventListener("submit", (e) => void submitBriefingForm(e));
+  el("btn-facts-save").addEventListener("click", async () => {
+    try {
+      const b = await saveFacts();
+      if (b) briefingNote(`${b.facts.length} facts saved.`);
+      await loadBriefings();
+    } catch (e) {
+      briefingNote(e.message);
+    }
+  });
+  el("btn-facts-model").addEventListener("click", async () => {
+    if (!briefing.editingId) return;
+    briefingNote(Logic.t(uiLang, "drafting"));
+    try {
+      const res = await api(`/api/briefings/${briefing.editingId}/facts/model`, { method: "POST" });
+      const merged = Logic.factsFromText(`${el("briefing-facts").value}\n${(res.facts || []).join("\n")}`);
+      el("briefing-facts").value = merged.join("\n");
+      briefingNote(`${(res.facts || []).length} facts suggested (${res.provider}). Check them, then save.`);
+    } catch (e) {
+      briefingNote(e.message);
+    }
+  });
+  el("btn-briefing-use").addEventListener("click", async () => {
+    try {
+      const b = await saveFacts();
+      if (!b) return;
+      await loadBriefings();
+      await selectBriefing(b.id);
+      closeEditor();
+    } catch (e) {
+      briefingNote(e.message);
+    }
+  });
+  el("btn-briefing-delete").addEventListener("click", async () => {
+    if (!briefing.editingId || !confirm("Delete this briefing from this computer?")) return;
+    try {
+      await api(`/api/briefings/${briefing.editingId}`, { method: "DELETE" });
+      closeEditor();
+      await loadBriefings();
+    } catch (e) {
+      briefingNote(e.message);
+    }
+  });
+  el("btn-readaloud").addEventListener("click", () => {
+    const on = !briefing.readAloud;
+    if (briefing.activeId) {
+      briefing.choices[briefing.activeId] = on;
+      chrome.storage.local.set({ readAloudChoices: briefing.choices });
+    }
+    setReadAloud(on);
+  });
+  el("btn-ui-lang").addEventListener("click", () => {
+    uiLang = uiLang === "en" ? "de" : "en";
+    chrome.storage.local.set({ uiLang });
+    applyUiLang();
+  });
+  el("ra-prev").addEventListener("click", () => moveAnswer("prev"));
+  el("ra-next").addEventListener("click", () => moveAnswer("next"));
+  el("ra-say").addEventListener("click", () => {
+    const item = ra.data?.items[ra.index];
+    if (item) void sayGerman(item.de);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!briefing.readAloud || !ra.data) return;
+    const action = Logic.readAloudKey({
+      key: e.key, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey,
+      targetTag: e.target?.tagName, targetEditable: Boolean(e.target?.isContentEditable)
+    });
+    if (!action) return;
+    e.preventDefault();
+    moveAnswer(action);
+  });
+  chrome.storage.local.get(["uiLang", "readAloudChoices"]).then((r) => {
+    if (r.uiLang === "de" || r.uiLang === "en") uiLang = r.uiLang;
+    if (r.readAloudChoices && typeof r.readAloudChoices === "object") briefing.choices = r.readAloudChoices;
+    applyUiLang();
+  }).catch(() => applyUiLang());
+  setReadAloud(false);
+}
+
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "STATE_SYNC" && msg.state) {
     syncUiFromState(msg.state);
@@ -545,6 +985,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 document.addEventListener("DOMContentLoaded", () => {
   setupBackchannels();
   setupPtt();
+  setupBriefingUi();
   chrome.storage.local.get("bridgeHost").then((r) => {
     if (r.bridgeHost && Logic.parseHost(r.bridgeHost)) BRIDGE_HOST = r.bridgeHost;
     const input = el("server-host");

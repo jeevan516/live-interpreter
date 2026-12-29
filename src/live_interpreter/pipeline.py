@@ -450,6 +450,8 @@ class LiveInterpreterEngine:
                 model=self.settings.llm_model,
                 fallback=self.offline_translator,
             )
+        # True while a briefing is active: CV and project facts must not leave the computer, so no cloud calls
+        self.cloud_suspended = False
         self._turn_seq = 0
         self.suppressed_count = 0
         self.transcript: list[InterpretationTurn] = []
@@ -516,7 +518,7 @@ class LiveInterpreterEngine:
         if remembered:
             translated, provider = remembered, "your-correction"
             quality = "correction"
-        elif self.cloud_translator is not None:
+        elif self.cloud_translator is not None and not self.cloud_suspended:
             translated, provider = await self.cloud_translator.translate(
                 text, source_lang, target_lang, active_formality, matches
             )
@@ -739,8 +741,26 @@ class LiveInterpreterEngine:
             return spoken
         return turn
 
+    @property
+    def active_cloud_translator(self) -> OpenAICompatTranslator | None:
+        """The cloud translator, unless a briefing is active (then nothing may go to the cloud)."""
+        return None if self.cloud_suspended else self.cloud_translator
+
+    async def translate_local(
+        self, text: str, source_lang: LangCode, target_lang: LangCode, formality: Formality
+    ) -> str:
+        """Translate without recording a turn and without any cloud call (local neural MT, else rules)."""
+        matches = self.glossary.find_matches(text, source_lang)
+        if self.local_mt is not None:
+            neural = await asyncio.to_thread(
+                self.local_mt.translate, text, source_lang, target_lang, formality, matches
+            )
+            if neural:
+                return neural
+        return self.offline_translator.translate(text, source_lang, target_lang, formality, matches)
+
     def translator_backend(self) -> str:
-        if self.cloud_translator is not None:
+        if self.cloud_translator is not None and not self.cloud_suspended:
             return "eu-cloud-llm"
         if self.local_mt is not None:
             return self.local_mt.backend_name()

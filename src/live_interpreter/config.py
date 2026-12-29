@@ -37,6 +37,15 @@ class Settings(BaseSettings):
     mt_auto_download: bool = Field(default=True)
     data_dir: str = Field(default="data", description="Local folder for live-test feedback (gitignored)")
 
+    # Answers from a briefing: local model only (loopback), never the cloud LLM
+    local_llm_enabled: bool = Field(default=True)
+    local_llm_base: str = Field(default="http://127.0.0.1:11434", description="Ollama-compatible API on this computer")
+    local_llm_model: str = Field(default="", description="Empty: qwen2.5:7b-instruct if present, else any chat model")
+    local_llm_first_token_timeout_s: float = Field(default=4.0, ge=0.5, le=60.0)
+    local_llm_total_timeout_s: float = Field(default=15.0, ge=1.0, le=120.0)
+    owner_german_level: Literal["A1", "A2", "B1", "B2", "C1", "C2"] = Field(default="B1")
+    owner_english_level: Literal["A1", "A2", "B1", "B2", "C1", "C2"] = Field(default="C1")
+
     allowed_origins: str = Field(
         default=(
             "http://127.0.0.1:5173,http://localhost:5173,"

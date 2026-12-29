@@ -59,7 +59,81 @@
         <span>Speak aloud</span>
       </label>
     </section>
+
+    <section class="briefing-bar" aria-labelledby="briefing-label">
+      <div class="row">
+        <label id="briefing-label" for="briefing-select" class="bar-label" data-i18n="briefing">Briefing</label>
+        <select id="briefing-select" class="grow">
+          <option value="" data-i18n="noBriefing">No briefing (general replies)</option>
+        </select>
+        <button id="btn-briefing-edit" class="btn btn-sm" type="button" data-i18n="editBriefing" hidden>Edit</button>
+        <button id="btn-briefing-new" class="btn btn-sm" type="button" data-i18n="newBriefing">New</button>
+      </div>
+      <div class="row wrap">
+        <p id="briefing-status" class="hint grow" role="status" aria-live="polite" data-i18n="activeNone">No briefing: general reply suggestions.</p>
+        <button id="btn-readaloud" class="btn btn-sm" type="button" aria-pressed="false" data-i18n="readAloud">Read-aloud</button>
+        <button id="btn-ui-lang" class="btn btn-sm" type="button" aria-label="Switch labels to German / Deutsch">DE</button>
+      </div>
+    </section>
+
+    <section id="briefing-editor" class="briefing-editor" hidden aria-labelledby="briefing-editor-title">
+      <h2 id="briefing-editor-title" data-i18n="briefing">Briefing</h2>
+      <p class="hint" data-i18n="privacy">Saved on this computer only (data/briefings). Never sent to a cloud service.</p>
+      <form id="briefing-form" class="stack">
+        <fieldset class="seg-field">
+          <legend data-i18n="type">Type</legend>
+          <label class="radio"><input type="radio" name="briefing-kind" value="interview" checked /> <span data-i18n="jobInterview">Job interview</span></label>
+          <label class="radio"><input type="radio" name="briefing-kind" value="client" /> <span data-i18n="clientCall">Client call</span></label>
+        </fieldset>
+        <label class="field"><span data-i18n="title">Title</span><input id="briefing-title" type="text" maxlength="120" autocomplete="off" /></label>
+        <label class="field"><span data-i18n="pasteLabel">Paste text (job ad, CV facts, project notes, agenda)</span><textarea id="briefing-text" rows="5" maxlength="60000"></textarea></label>
+        <label class="field"><span data-i18n="filesLabel">Add files (.txt, .md, .pdf)</span><input id="briefing-files" type="file" accept=".txt,.md,.pdf" multiple /></label>
+        <button class="btn btn-primary" type="submit" data-i18n="saveExtract">Save and extract facts</button>
+      </form>
+      <div id="briefing-facts-box" class="stack" hidden>
+        <label class="field"><span data-i18n="facts">Fact sheet (one fact per line, edit before the call)</span><textarea id="briefing-facts" rows="9"></textarea></label>
+        <div class="row wrap">
+          <button id="btn-facts-model" class="btn btn-sm" type="button" data-i18n="modelFacts">Suggest facts with the local model</button>
+          <button id="btn-facts-save" class="btn btn-sm" type="button" data-i18n="saveFacts">Save facts</button>
+          <button id="btn-briefing-use" class="btn btn-sm btn-teal" type="button" data-i18n="useForCall">Use for this call</button>
+          <button id="btn-briefing-delete" class="btn btn-sm btn-danger" type="button" data-i18n="deleteBriefing">Delete</button>
+        </div>
+      </div>
+      <p id="briefing-note" class="hint" role="status" aria-live="polite"></p>
+      <button id="btn-briefing-close" class="btn btn-sm" type="button" data-i18n="close">Close</button>
+    </section>
     <div id="sp-alert" class="alert" role="alert" hidden></div>
+
+    <section id="readaloud" class="readaloud" hidden aria-label="Read-aloud answer">
+      <div class="ra-question" aria-live="polite">
+        <span class="ra-label" data-i18n="question">They asked</span>
+        <span id="ra-kind" class="ra-kind" hidden></span>
+        <p id="ra-q-de" class="ra-q-de" lang="de"></p>
+        <p id="ra-q-en" class="ra-q-en" lang="en"></p>
+      </div>
+      <div class="ra-answer">
+        <div class="ra-head">
+          <span class="ra-label" data-i18n="answer">Say in German</span>
+          <span id="ra-source" class="ra-source"></span>
+        </div>
+        <ol id="ra-lines" class="ra-lines" lang="de"></ol>
+        <p id="ra-draft" class="ra-draft" lang="de" hidden></p>
+        <p class="ra-label ra-meaning-label" data-i18n="meaning">Meaning</p>
+        <p id="ra-en" class="ra-en" lang="en"></p>
+        <div id="ra-points-wrap" hidden>
+          <p class="ra-label" data-i18n="keyPoints">Key points (say them in your own words)</p>
+          <ul id="ra-points" class="ra-points"></ul>
+        </div>
+        <div class="ra-nav">
+          <button id="ra-prev" class="btn ra-btn" type="button" aria-label="Previous answer"><span aria-hidden="true">◀</span> <span data-i18n="prev">Previous</span></button>
+          <span id="ra-count" class="ra-count" aria-live="polite">1 / 1</span>
+          <button id="ra-next" class="btn ra-btn" type="button" aria-label="Next answer"><span data-i18n="next">Next</span> <span aria-hidden="true">▶</span></button>
+          <button id="ra-say" class="btn ra-btn ra-say" type="button" data-i18n="sayThis">Say this</button>
+        </div>
+        <p class="hint" data-i18n="keysHint">Keys: ← → or J K to switch, 1 to 3 to pick</p>
+      </div>
+      <p id="ra-waiting" class="ra-waiting" data-i18n="waiting" hidden>Waiting for the next question…</p>
+    </section>
 
     <main class="feed-wrap">
       <div id="feed" class="feed" role="log" aria-live="polite" aria-label="Conversation, newest first">

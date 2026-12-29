@@ -58,6 +58,17 @@ translation), system fonts only, no external requests.
   Space bar acts as push-to-talk when no control has focus.
 - Honesty: suggestions are neutral and never state facts, dates or numbers; the label says where they came from.
 
+## Read-aloud view (side panel, while a briefing is active)
+- For someone reading German aloud during a call: the question is pinned at the top (German 20 px bold, English below in
+  muted text, interview question type in teal), the answer card has an amber border with one clause per line at
+  26 px / 750 weight in `--fg` on `--surface` (AA in both themes), the English meaning at 15 px muted, key points as teal
+  chips. A dashed border means "not in your briefing: honest reply".
+- Controls are at least 40 px (44 px for Previous / Next / Say this); ← → or J K switch, 1 to 3 pick; keys never fire
+  while typing, Space stays push-to-talk. The source label always says where the answer came from (local model, your
+  briefing, or the honest reply bank). Labels exist in English and German (DE/EN button). `prefers-reduced-motion`
+  still removes all motion.
+- The briefing bar turns teal while a briefing is active and states "on this computer only".
+
 ## Honesty rules for the live test
 - No mic path without the local server (audio never goes to a cloud service; no Web Speech API).
 - Without the server (GitHub Pages) only typed/sample text works, labelled "browser demo": a short phrase list plus
