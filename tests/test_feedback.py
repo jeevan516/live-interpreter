@@ -64,9 +64,7 @@ def test_feedback_api_correction_memory_and_glossary_promotion(tmp_path: Path) -
 
 def test_text_turn_reports_tts_stage_when_audio_requested(tmp_path: Path) -> None:
     client = TestClient(create_app(Settings(data_dir=str(tmp_path))))
-    turn = client.post(
-        "/api/interpret/text", json={"text": "Guten Morgen zusammen", "include_audio_cue": True}
-    ).json()
+    turn = client.post("/api/interpret/text", json={"text": "Guten Morgen zusammen", "include_audio_cue": True}).json()
     assert {"mt_ms", "tts_ms"} <= set(turn["stage_latencies"])
 
 

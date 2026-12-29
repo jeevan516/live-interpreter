@@ -39,14 +39,18 @@ _Last updated: 29 Dec 2026_
    clause per line in 26 px bold, English meaning, key-point chips, ← → / J K / 1-3 shortcuts, auto-advance on the
    next question, streamed model drafts, "Say this" (German TTS, into the call when the WebRTC mic is on), EN/DE labels,
    40 px targets. Briefings page in the web app (`/#briefings`) with a "test a question" box.
-8. Tests with made-up briefings only (fake person, fake employer, fake job ad); latency measured with
+8. **macOS setup (scripts/mac/):** `install_autostart.sh` adds two login agents (Qwen 7B via `llama-server` on
+   127.0.0.1:12437, the Ollama-compatible bridge on 127.0.0.1:11435; launchd restarts them, `--uninstall` removes
+   them). `install_native_host.sh` registers the Chrome native host on the Mac, so the side panel starts the server
+   on demand there too (host finds Homebrew `uv` with Chrome's minimal PATH; server runs in its own session).
+9. Tests with made-up briefings only (fake person, fake employer, fake job ad); latency measured with
    `scripts/bench_answers.py`.
 
 ## Results
 
 | What | Result (29 Dec 2026, this Mac) |
 |---|---|
-| Python tests (`uv run pytest`) | 186 passed, 2 skipped (was 107 passed, 2 skipped; +79 for briefings, answers, guard, local model, API, WebSocket, cloud lock) |
+| Python tests (`uv run pytest`) | 194 passed (was 186 + 2 skipped; +6 for the macOS installers and `uv` lookup; tests no longer read the local `.env`) |
 | Side panel logic (`node --test tests_js/*.test.js`) | 21 pass (was 11) |
 | Web tests (`npm test`) | 7 pass (was 5); `npm run lint`, `npm run build`, `npm audit` (0 vulnerabilities) pass |
 | Local model serving answers | `spark-x2.5-1.7b` (llama.cpp behind an Ollama-compatible bridge on 127.0.0.1:11434) |
@@ -57,12 +61,15 @@ _Last updated: 29 Dec 2026_
 | `qwen2.5:7b-instruct` (Q4_K_M, llama-server on :12437, second bridge on :11435) | downloaded via `llama-server -hf` (ready in 120 s); `.env` points `LOCAL_LLM_BASE`/`LOCAL_LLM_MODEL` at it |
 | Qwen 7B, same 5 questions (`scripts/bench_answers.py`) | median first token 591 ms, first line 672 ms, full answer 2,035 ms (first, cold question 3,948 ms); instant facts answer max 0.6 ms |
 | Answer quality with Qwen 7B | better German than the 1.7B ("Ich nutze nun kurze Sprints"), but one register slip ("Manchmal planen Sie zu viel" instead of "plane ich"): first-person checks still needed |
+| Autostart after login (macOS login agents) | both agents running under launchd; Qwen healthy and the interpreter reports `available: true` for `qwen2.5:7b-instruct` |
+| Native host on macOS, called with Chrome's PATH (`/usr/bin:/bin`) | `{"ok": true, "up": true}` |
 | Answer quality with the 1.7B model | grounded but with word mistakes (e.g. "kurze Sprünge" for "short sprints"); the guard cannot catch wrong wording, only invented facts |
 
 ## Future engineering
 
 - Catch first-person slips ("planen Sie" in my own answer) in the guard; Qwen 7B made one in 5 answers.
-- Qwen 7B needs ~5 GB on a 16 GB Mac; start it only before calls (or move it to the Windows PC if it has a GPU).
+- Qwen 7B now starts at login and keeps ~5 GB in use on a 16 GB Mac; if that is too much, start it on demand from
+  the native host when a briefing is picked (or move it to the Windows PC if it has a GPU).
 - Test in a real Meet/Teams call end to end (tab capture → question detection → read-aloud) and tune question
   detection on real speech-recognition output (missing question marks, split sentences).
 - Embedding-based fact matching (mxbai-embed-large is already available locally) instead of keyword overlap.
@@ -77,3 +84,4 @@ _Last updated: 29 Dec 2026_
   in the side panel and a Briefings page in the web app. 186 + 21 + 7 tests pass; median full answer 784 ms with
   spark-x2.5-1.7b.
 - 29 Dec 2026: Qwen 2.5 7B served locally (llama-server :12437 + bridge :11435); bench on 5 made-up questions: median first line 672 ms, full answer 2,035 ms; better German than the 1.7B model, one Sie/ich slip.
+- 29 Dec 2026: macOS autostart for Qwen + bridge (login agents) and the Chrome native host on the Mac; tests isolated from the local `.env` (3 briefing tests had failed because of it). 194 + 21 tests pass.

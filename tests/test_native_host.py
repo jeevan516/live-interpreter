@@ -160,3 +160,25 @@ def test_manifest_has_fixed_id_and_native_messaging() -> None:
     script = (root / "scripts" / "install_native_host.ps1").read_text(encoding="utf-8")
     assert f"'{ext_id}'" in script
     assert ext_id == "ngfaaeflagppjhidbcijijmpffaiohll"
+
+
+def test_find_uv_finds_homebrew_uv_when_path_is_minimal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Chrome on macOS starts the host with PATH=/usr/bin:/bin, so `which uv` fails.
+    brew_uv = tmp_path / "opt" / "homebrew" / "bin" / "uv"
+    brew_uv.parent.mkdir(parents=True)
+    brew_uv.write_text("")
+    monkeypatch.setattr(host.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(host.Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(host, "POSIX_UV_DIRS", (brew_uv.parent,))
+    assert host.find_uv() == str(brew_uv)
+
+
+def test_find_uv_finds_user_local_uv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    local_uv = home / ".local" / "bin" / "uv"
+    local_uv.parent.mkdir(parents=True)
+    local_uv.write_text("")
+    monkeypatch.setattr(host.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(host.Path, "home", lambda: home)
+    monkeypatch.setattr(host, "POSIX_UV_DIRS", ())
+    assert host.find_uv() == str(local_uv)

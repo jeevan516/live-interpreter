@@ -26,6 +26,8 @@ STARTING_GRACE_S = 90.0
 # The server command is fixed here and never built from a message.
 SERVER_ARGS = ["run", "--extra", "local-ml", "--extra", "local-mt", "python", "-m", "live_interpreter"]
 
+POSIX_UV_DIRS: tuple[Path, ...] = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOG_DIR = REPO_ROOT / "logs"
 
@@ -55,7 +57,11 @@ def find_uv() -> str | None:
     if found:
         return found
     home = Path.home()
-    for candidate in (home / ".local" / "bin" / "uv.exe", home / ".cargo" / "bin" / "uv.exe"):
+    # Chrome on macOS starts the host with a minimal PATH, so also look where Homebrew and the uv installer put it.
+    candidates = [home / ".local" / "bin" / "uv.exe", home / ".cargo" / "bin" / "uv.exe"]
+    candidates += [home / ".local" / "bin" / "uv", home / ".cargo" / "bin" / "uv"]
+    candidates += [Path(d) / "uv" for d in POSIX_UV_DIRS]
+    for candidate in candidates:
         if candidate.is_file():
             return str(candidate)
     links = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "uv.exe"
@@ -84,6 +90,8 @@ def launch_server(port: int) -> None:
             stderr=log,
             creationflags=flags,
             close_fds=True,
+            # own session on macOS/Linux, so the server keeps running when Chrome ends the host process
+            start_new_session=sys.platform != "win32",
         )
 
 

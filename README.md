@@ -56,6 +56,18 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_native_host.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\install_native_host.ps1 -Uninstall
 ```
 
+**macOS:** `bash scripts/mac/install_native_host.sh` (remove with `--uninstall`). It writes one JSON file to
+`~/Library/Application Support/Google/Chrome/NativeMessagingHosts/` that points at `native-host/live_interpreter_host.sh`;
+the host finds `uv` in Homebrew or `~/.local/bin` even with Chrome's minimal PATH, and the server keeps running after
+Chrome ends the host.
+
+**Start the local answer model at login (macOS):** `bash scripts/mac/install_autostart.sh` adds two login agents to
+`~/Library/LaunchAgents`: `local.liveinterpreter.qwen` (llama.cpp `llama-server`, Qwen 2.5 7B Q4_K_M, 127.0.0.1:12437)
+and `local.liveinterpreter.bridge` (the Ollama-compatible bridge from `~/Projects/llm-webservice`, 127.0.0.1:11435).
+launchd restarts them if they crash; logs go to `logs/qwen.log` and `logs/bridge.log`. Point the interpreter at the
+bridge in `.env` (`LOCAL_LLM_BASE=http://127.0.0.1:11435`, `LOCAL_LLM_MODEL=qwen2.5:7b-instruct`). Qwen keeps about
+5 GB of memory in use; `bash scripts/mac/install_autostart.sh --uninstall` stops and removes both.
+
 Needs `uv` and the Python launcher (`py`) or `python` on the PATH. The extension has a fixed ID through the public
 `key` in `chrome-extension/manifest.json`: **`ngfaaeflagppjhidbcijijmpffaiohll`** (the private key was not kept, it is
 only needed to publish in the Chrome Web Store). After pulling this change, reload the unpacked extension in
