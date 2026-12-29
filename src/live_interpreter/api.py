@@ -12,17 +12,20 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .answers import AnswerSet, answer_question, model_facts, stream_model_answer
 from .audio_devices import inspect_audio_devices
 from .audio_pipeline import AudioEncoding, EnergyVadChunker, decode_audio_payload
 from .backchannels import BACKCHANNELS
+from .briefings import MAX_FACTS, MAX_FILE_BYTES, Briefing, BriefingStore, extract_text_from_file
 from .config import Settings
 from .desktop_bridge import DesktopAudioBridge
 from .feedback import FeedbackStore
+from .local_llm import LocalLlm, LocalLlmError
 from .pipeline import Formality, LangCode, LiveInterpreterEngine, SpeakerRole
 from .security import (
     FirewallStats,
@@ -94,6 +97,34 @@ class PrivacyModeRequest(BaseModel):
     privacy_mode: Literal["local-only", "eu-cloud"]
 
 
+class BriefingCreateRequest(BaseModel):
+    kind: Literal["interview", "client"] = "interview"
+    title: str = Field(default="", max_length=120)
+    text: str = Field(default="", max_length=60_000)
+
+
+class BriefingUpdateRequest(BaseModel):
+    kind: Literal["interview", "client"] | None = None
+    title: str | None = Field(default=None, max_length=120)
+    facts: list[str] | None = Field(default=None, max_length=MAX_FACTS)
+
+
+class BriefingTextRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=60_000)
+    name: str = Field(default="Pasted text", max_length=120)
+
+
+class BriefingActiveRequest(BaseModel):
+    id: str | None = Field(default=None, max_length=32)
+
+
+class AnswerRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000, description="English side of the client turn")
+    source_text: str = Field(default="", max_length=2000, description="German side of the client turn")
+    formality: Formality | None = None
+    use_model: bool = True
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings()
     engine = LiveInterpreterEngine(settings=cfg)
@@ -123,6 +154,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     feedback = FeedbackStore(cfg.data_dir)
     engine.corrections = feedback
     app.state.feedback = feedback
+    briefings = BriefingStore(cfg.data_dir)
+    app.state.briefings = briefings
+    local_llm: LocalLlm | None = None
+    if cfg.local_llm_enabled:
+        try:
+            local_llm = LocalLlm(
+                cfg.local_llm_base,
+                cfg.local_llm_model,
+                first_token_timeout_s=cfg.local_llm_first_token_timeout_s,
+                total_timeout_s=cfg.local_llm_total_timeout_s,
+            )
+        except ValueError:
+            local_llm = None  # a non-local URL is refused: briefing facts never leave the computer
+    app.state.local_llm = local_llm
+    owner_levels = {"de": cfg.owner_german_level, "en": cfg.owner_english_level}
     fw_stats = FirewallStats()
     fw_limiter = SlidingWindowRateLimiter()
     app.state.firewall_stats = fw_stats
@@ -133,7 +179,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=cfg.origin_list,
         allow_origin_regex=r"^chrome-extension://[a-p]{32}$",
         allow_credentials=False,
-        allow_methods=["GET", "POST", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Content-Type"],
     )
     app.add_middleware(
@@ -150,7 +196,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "host": cfg.interpreter_host,
             "port": cfg.interpreter_port,
             "privacy_mode": engine.settings.interpreter_privacy_mode,
-            "cloud_enabled": engine.settings.cloud_translation_enabled,
+            "cloud_enabled": engine.settings.cloud_translation_enabled and not engine.cloud_suspended,
+            "briefing_active": briefings.active_id is not None,
             "default_formality": engine.settings.interpreter_formality,
             "glossary_count": len(engine.glossary.entries),
             "asr_backend": engine.asr.available_backend(),
@@ -222,15 +269,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             text=turn.translated_text,  # type: ignore[attr-defined]
             source_text=turn.source_text,  # type: ignore[attr-defined]
             formality=formality or engine.settings.interpreter_formality,
-            cloud_translator=engine.cloud_translator,
+            cloud_translator=engine.active_cloud_translator,
         )
         return res.as_dict()
+
+    def question_sides(turn: object) -> tuple[str, str]:
+        """(English, German) text of a client turn, whichever language the client spoke."""
+        src, dst = getattr(turn, "source_text", ""), getattr(turn, "translated_text", "")
+        return (dst, src) if getattr(turn, "source_lang", "de") == "de" else (src, dst)
+
+    async def briefing_answer(text_en: str, text_de: str, formality: Formality | None) -> AnswerSet | None:
+        b = briefings.active()
+        if b is None:
+            return None
+        form: Formality = formality or engine.settings.interpreter_formality
+
+        async def translate(text: str, src: str, tgt: str) -> str:
+            return await engine.translate_local(text, src, tgt, form)  # type: ignore[arg-type]
+
+        return await answer_question(
+            text_en,
+            text_de,
+            facts=b.facts,
+            briefing_kind=b.kind,
+            formality=form,
+            translate=translate,
+            briefing_id=b.id,
+            owner_levels=owner_levels,
+        )
+
+    async def model_answer_stream(base: AnswerSet, formality: Formality):  # type: ignore[no-untyped-def]
+        """Yield ("draft", lines) and ("final", AnswerSet); only the local model, only with briefing facts."""
+        if local_llm is None or not base.facts_used:
+            yield ("final", base)
+            return
+        st = await local_llm.status()
+        if not st.available:
+            yield ("final", base)
+            return
+        async for item in stream_model_answer(base, local_llm, st.model, formality, owner_levels):
+            yield item
 
     async def turn_message(turn: object) -> dict[str, object]:
         """WebSocket frame for a turn; client questions and requests also carry suggested replies."""
         msg: dict[str, object] = {"type": "turn", "turn": asdict(turn)}  # type: ignore[call-overload]
         if getattr(turn, "speaker", "") == "client" and not getattr(turn, "suppressed", False):
             msg["suggestions"] = await suggestions_for(turn, getattr(turn, "formality", None))
+            if briefings.active_id is not None:
+                text_en, text_de = question_sides(turn)
+                base = await briefing_answer(text_en, text_de, getattr(turn, "formality", None))
+                msg["answer"] = base.as_dict() if base else None
+                if base is not None:
+                    msg["_answer_base"] = base
         return msg
 
     @app.post("/api/suggest")
@@ -240,9 +330,128 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             text=sanitize_text_input(req.text, 2000),
             source_text=sanitize_text_input(req.source_text, 2000),
             formality=req.formality or engine.settings.interpreter_formality,
-            cloud_translator=engine.cloud_translator,
+            cloud_translator=engine.active_cloud_translator,
         )
         return res.as_dict()
+
+    # ------------------------------------------------------------ briefings (local only, gitignored data dir)
+
+    def briefing_or_404(briefing_id: str) -> Briefing:
+        b = briefings.get(briefing_id)
+        if b is None:
+            raise HTTPException(status_code=404, detail="Briefing not found")
+        return b
+
+    def set_active(briefing_id: str | None) -> None:
+        briefings.active_id = briefing_id
+        engine.cloud_suspended = briefing_id is not None
+
+    @app.get("/api/briefings")
+    def list_briefings() -> dict[str, object]:
+        return {"briefings": [b.summary() for b in briefings.list()], "active_id": briefings.active_id}
+
+    @app.post("/api/briefings")
+    def create_briefing(req: BriefingCreateRequest) -> dict[str, object]:
+        return {"briefing": briefings.create(req.kind, req.title, req.text).as_dict()}
+
+    @app.get("/api/briefings/active")
+    def get_active_briefing() -> dict[str, object]:
+        b = briefings.active()
+        return {"active_id": briefings.active_id, "briefing": b.as_dict() if b else None}
+
+    @app.post("/api/briefings/active")
+    def activate_briefing(req: BriefingActiveRequest) -> dict[str, object]:
+        if req.id:
+            briefing_or_404(req.id)
+        set_active(req.id or None)
+        return {"active_id": briefings.active_id, "cloud_enabled": engine.active_cloud_translator is not None}
+
+    @app.get("/api/briefings/{briefing_id}")
+    def get_briefing(briefing_id: str) -> dict[str, object]:
+        return {"briefing": briefing_or_404(briefing_id).as_dict()}
+
+    @app.put("/api/briefings/{briefing_id}")
+    def update_briefing(briefing_id: str, req: BriefingUpdateRequest) -> dict[str, object]:
+        briefing_or_404(briefing_id)
+        b = briefings.update(briefing_id, title=req.title, kind=req.kind, facts=req.facts)
+        return {"briefing": b.as_dict()}
+
+    @app.delete("/api/briefings/{briefing_id}")
+    def delete_briefing(briefing_id: str) -> dict[str, object]:
+        if not briefings.delete(briefing_id):
+            raise HTTPException(status_code=404, detail="Briefing not found")
+        if briefings.active_id is None:
+            engine.cloud_suspended = False
+        return {"deleted": briefing_id}
+
+    @app.post("/api/briefings/{briefing_id}/text")
+    def add_briefing_text(briefing_id: str, req: BriefingTextRequest) -> dict[str, object]:
+        briefing_or_404(briefing_id)
+        try:
+            b = briefings.add_source(briefing_id, req.name, req.text, kind="text")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"briefing": b.as_dict()}
+
+    @app.post("/api/briefings/{briefing_id}/files")
+    async def add_briefing_file(briefing_id: str, file: UploadFile = File(...)) -> dict[str, object]:  # noqa: B008
+        briefing_or_404(briefing_id)
+        data = await file.read(MAX_FILE_BYTES + 1)
+        try:
+            text = extract_text_from_file(file.filename or "file.txt", data)
+            b = briefings.add_source(briefing_id, file.filename or "file", text, kind="file")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"briefing": b.as_dict()}
+
+    @app.post("/api/briefings/{briefing_id}/facts/model")
+    async def suggest_facts_with_model(briefing_id: str) -> dict[str, object]:
+        """Fact bullets proposed by the local model (not saved; the owner reviews and saves them)."""
+        b = briefing_or_404(briefing_id)
+        if local_llm is None:
+            raise HTTPException(status_code=503, detail="Local model is switched off")
+        st = await local_llm.status()
+        if not st.available:
+            raise HTTPException(status_code=503, detail=f"Local model not available: {st.detail}")
+        try:
+            facts = await model_facts(b.source_text, local_llm, st.model)
+        except LocalLlmError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {"facts": facts, "provider": f"local:{st.model}"}
+
+    @app.get("/api/local-llm/status")
+    async def local_llm_status() -> dict[str, object]:
+        if local_llm is None:
+            return {"enabled": False, "available": False, "model": "", "base_url": cfg.local_llm_base, "models": []}
+        st = await local_llm.status(max_age_s=5.0)
+        return {"enabled": True, **asdict(st)}
+
+    @app.post("/api/answer")
+    async def answer(req: AnswerRequest) -> dict[str, object]:
+        """Answer a client question from the active briefing (instant facts answer, then the local model)."""
+        if briefings.active_id is None:
+            raise HTTPException(status_code=409, detail="No briefing is active")
+        form: Formality = req.formality or engine.settings.interpreter_formality
+        t0 = time.perf_counter()
+        base = await briefing_answer(
+            sanitize_text_input(req.text, 2000), sanitize_text_input(req.source_text, 2000), form
+        )
+        instant_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        if base is None:
+            return {"answer": None, "instant_ms": instant_ms}
+        final, first_draft_ms = base, None
+        if req.use_model:
+            async for kind, payload in model_answer_stream(base, form):
+                if kind == "draft" and first_draft_ms is None and payload:
+                    first_draft_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                elif kind == "final":
+                    final = payload  # type: ignore[assignment]
+        return {
+            "answer": final.as_dict(),
+            "instant_ms": instant_ms,
+            "first_draft_ms": first_draft_ms,
+            "total_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
 
     @app.post("/api/interpret/audio")
     async def interpret_audio(req: InterpretAudioRequest) -> dict[str, object]:
@@ -317,6 +526,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/settings/privacy")
     def set_privacy(req: PrivacyModeRequest) -> dict[str, object]:
+        if req.privacy_mode == "eu-cloud" and briefings.active_id is not None:
+            raise HTTPException(status_code=409, detail="Cloud mode is off while a briefing is active")
         engine.settings.interpreter_privacy_mode = req.privacy_mode
         return {
             "privacy_mode": engine.settings.interpreter_privacy_mode,
@@ -367,6 +578,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
         await websocket.accept()
         engine.metrics.active_sessions.inc()
+        send_lock = asyncio.Lock()
+        answer_task: asyncio.Task[None] | None = None
+
+        async def send(payload: dict[str, object]) -> None:
+            async with send_lock:
+                await websocket.send_json(payload)
+
+        async def stream_answer(turn_id: str, base: AnswerSet, form: Formality) -> None:
+            try:
+                async for kind, payload in model_answer_stream(base, form):
+                    if kind == "draft":
+                        await send({"type": "answer_draft", "turn_id": turn_id, "lines": payload})
+                    else:
+                        await send({"type": "answer", "turn_id": turn_id, "answer": payload.as_dict()})  # type: ignore[union-attr]
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+
+        async def emit_turn(turn: object) -> None:
+            nonlocal answer_task
+            msg = await turn_message(turn)
+            base = msg.pop("_answer_base", None)
+            await send(msg)
+            if isinstance(base, AnswerSet):
+                if answer_task is not None and not answer_task.done():
+                    answer_task.cancel()  # a new question arrived: stop the old answer
+                if base.facts_used and local_llm is not None:
+                    form: Formality = getattr(turn, "formality", None) or engine.settings.interpreter_formality
+                    answer_task = asyncio.create_task(stream_answer(getattr(turn, "turn_id", ""), base, form))
+
         vad_chunkers: dict[SpeakerRole, EnergyVadChunker] = {
             "client": EnergyVadChunker(
                 rms_threshold=engine.settings.vad_rms_threshold,
@@ -380,7 +620,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ),
         }
         try:
-            await websocket.send_json(
+            await send(
                 {
                     "type": "hello",
                     "privacy_mode": engine.settings.interpreter_privacy_mode,
@@ -393,23 +633,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raw = await websocket.receive_text()
                 if len(raw.encode("utf-8")) > 3_500_000:
                     fw_stats.oversized_blocked += 1
-                    await websocket.send_json({"type": "error", "detail": "WebSocket frame exceeds limit"})
+                    await send({"type": "error", "detail": "WebSocket frame exceeds limit"})
                     continue
                 if not fw_limiter.allow("ws_frame", client_ip):
                     fw_stats.rate_limited += 1
-                    await websocket.send_json({"type": "error", "detail": "WebSocket frame rate limit exceeded"})
+                    await send({"type": "error", "detail": "WebSocket frame rate limit exceeded"})
                     continue
                 try:
                     msg = json.loads(raw)
                 except json.JSONDecodeError:
-                    await websocket.send_json({"type": "error", "detail": "Invalid JSON frame"})
+                    await send({"type": "error", "detail": "Invalid JSON frame"})
                     continue
 
                 kind = msg.get("type")
                 if kind == "ptt":
                     active = bool(msg.get("active", False))
                     engine.gate.set_ptt(active)
-                    await websocket.send_json({"type": "ptt_ack", "active": active})
+                    await send({"type": "ptt_ack", "active": active})
                     if not active:
                         # Flush any pending user speech segment when PTT key is released
                         empty_chunk = decode_audio_payload("AAAA", sample_rate=16000, encoding="pcm_s16le")
@@ -421,7 +661,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 formality=msg.get("formality"),
                                 explicit_source_lang=msg.get("explicit_source_lang"),
                             )
-                            await websocket.send_json(await turn_message(turn))
+                            await emit_turn(turn)
                 elif kind == "audio_chunk":
                     spk: SpeakerRole = "user" if msg.get("speaker") == "user" else "client"
                     try:
@@ -432,10 +672,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             max_bytes=cfg.max_audio_bytes,
                         )
                     except (ValueError, TypeError) as exc:
-                        await websocket.send_json({"type": "error", "detail": str(exc)})
+                        await send({"type": "error", "detail": str(exc)})
                         continue
                     vad_res = vad_chunkers[spk].push(chunk, commit=bool(msg.get("commit", False)))
-                    await websocket.send_json(
+                    await send(
                         {"type": "vad_state", "speaker": spk, "speaking": vad_res.speaking, "rms": vad_res.rms}
                     )
                     if vad_res.ready_segment is not None:
@@ -446,16 +686,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             explicit_source_lang=msg.get("explicit_source_lang"),
                             is_echo_flagged=bool(msg.get("is_echo_flagged", False)),
                         )
-                        await websocket.send_json(await turn_message(turn))
+                        await emit_turn(turn)
                 elif kind == "backchannel":
                     turn = await engine.trigger_backchannel_spoken(
                         phrase_id=str(msg.get("phrase_id", "")),
                         formality=msg.get("formality"),
                     )
                     if turn:
-                        await websocket.send_json(await turn_message(turn))
+                        await emit_turn(turn)
                     else:
-                        await websocket.send_json({"type": "error", "detail": "Unknown phrase_id"})
+                        await send({"type": "error", "detail": "Unknown phrase_id"})
                 elif kind == "text":
                     txt = str(msg.get("text", "")).strip()
                     if not txt:
@@ -468,14 +708,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         is_echo_flagged=bool(msg.get("is_echo_flagged", False)),
                         include_audio_cue=bool(msg.get("include_audio_cue", True)),
                     )
-                    await websocket.send_json(await turn_message(turn))
+                    await emit_turn(turn)
                 elif kind == "ping":
-                    await websocket.send_json({"type": "pong"})
+                    await send({"type": "pong"})
                 else:
-                    await websocket.send_json({"type": "error", "detail": f"Unsupported frame type: {kind}"})
+                    await send({"type": "error", "detail": f"Unsupported frame type: {kind}"})
         except WebSocketDisconnect:
             pass
         finally:
+            if answer_task is not None and not answer_task.done():
+                answer_task.cancel()
             engine.metrics.active_sessions.dec()
 
     @app.get("/api/extension/download")

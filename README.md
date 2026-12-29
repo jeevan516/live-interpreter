@@ -74,6 +74,57 @@ rejected) and any failure falls back to the bank.
 
 Tests: `uv run pytest` (Python) and `node --test tests_js/sidepanel_logic.test.js` (side panel logic, no npm packages).
 
+## Briefings: answer German calls yourself, reading from the screen
+
+For calls where you speak German yourself (job interviews, client calls), pick a **briefing** before the call. During
+the call the side panel shows, for every question the other side asks, an answer in **simple German** (B1: short
+sentences, common words, your Sie/du choice), its English meaning, and 2 to 4 key points to say in your own words.
+
+![Read-aloud view with a made-up briefing](docs/screenshots/sidepanel-readaloud-light-400.png)
+
+1. **Start the server** as usual (`uv run --extra local-ml --extra local-mt python -m live_interpreter`), or let the side
+   panel start it.
+2. **Create a briefing** in the side panel (*Briefing → New*) or on the web page (`/#briefings`): type (Job interview or
+   Client call), title, pasted text (job ad, CV facts, project notes, agenda) and/or files (.txt, .md, .pdf; text is
+   read locally with `pypdf`). The server pulls out a fact sheet (one fact per line, no headings, no links, no lines
+   that look like prompt injection). **Check and edit the facts**, optionally press *Suggest facts with the local model*,
+   then *Use for this call*. Pick *No briefing* for the old behaviour.
+3. **Join the call** and press *Capture meeting tab*. When a question arrives, the **read-aloud view** pins it at the
+   top (German + English) and shows the answer one clause per line in large text. ← → or J K switch between answers,
+   1 to 3 pick one; the view moves on when the next question arrives (statements do not replace it). *Say this* speaks
+   the German answer (into the call when *WebRTC mic* is on). Read-aloud is on by default while a briefing is active;
+   the *DE* button switches the labels to German.
+
+**What the answer is built from.** The server picks the briefing facts that match the question (keyword overlap plus
+cue words; salary, start date, languages and "questions for us" use only facts clearly about that topic) and answers
+at once (under 1 ms) with those facts, translated to German by the local translator. If the local model is running, it
+then rewrites the same facts into short B1 sentences, streamed to the panel. Every model sentence passes a guard:
+numbers, organisation and person names, skills, weekdays/months and language levels must appear in the facts or the
+question, German is never claimed above B1 and English never above C1 (configurable via `OWNER_GERMAN_LEVEL` /
+`OWNER_ENGLISH_LEVEL`), and the Sie/du form must match; repeated lines are dropped. If the briefing does not cover the
+question you get the honest reply bank ("Ich prüfe das und melde mich …"); for salary without a fact, a polite
+deferral. Interview questions recognised: introduce yourself, why this company, strengths, weaknesses, salary, start
+date, your questions for them, languages.
+
+**Privacy.** Briefings are JSON files in `data/briefings/` (gitignored, file mode 0600), never sent to any cloud service.
+The local model URL must be a loopback address (`127.0.0.1`, `localhost`, `::1`), otherwise it is refused. While a
+briefing is active **cloud mode is off** in code: no cloud translation, no cloud suggestions, and switching to EU cloud
+returns 409.
+
+**Local model.** Any Ollama-compatible API on this computer (`LOCAL_LLM_BASE`, default `http://127.0.0.1:11434`).
+`LOCAL_LLM_MODEL` empty picks `qwen2.5:7b-instruct` if installed, else the first chat model. First-token timeout 4 s,
+total 15 s; any failure keeps the instant facts answer. Measured with `scripts/bench_answers.py` (5 made-up interview
+questions, 2 rounds, `spark-x2.5-1.7b` on this Mac): median first token 97 ms, first streamed German text 77 ms,
+full guarded answer 784 ms. The 1.7B model makes word mistakes; a 7B model is recommended (with Ollama:
+`ollama pull qwen2.5:7b-instruct`).
+
+API: `GET/POST /api/briefings`, `GET/PUT/DELETE /api/briefings/{id}`, `POST /api/briefings/{id}/text`,
+`POST /api/briefings/{id}/files`, `POST /api/briefings/{id}/facts/model`, `GET/POST /api/briefings/active`,
+`POST /api/answer` (`{text, source_text, formality, use_model}`), `GET /api/local-llm/status`. WebSocket client turns
+carry `answer` while a briefing is active, followed by `answer_draft` and `answer` frames from the local model.
+
+Tests: `uv run pytest`, `node --test tests_js/`, `cd web && npm test`.
+
 ## Test it in a real meeting
 
 The app has the same guide with live checks: open http://127.0.0.1:8765/#meeting (nav: **Test in a meeting**).

@@ -329,3 +329,104 @@ export async function promoteFeedbackToGlossary(id: string, de: string, en: stri
   });
   if (!res.ok) throw new Error('Glossary save failed');
 }
+
+// ---------------------------------------------------------------- briefings (local server only)
+
+export type BriefingKind = 'interview' | 'client';
+
+export interface BriefingSummary {
+  id: string;
+  kind: BriefingKind;
+  title: string;
+  facts_count: number;
+  sources: { name: string; kind: 'text' | 'file'; chars: number }[];
+  updated_epoch: number;
+}
+
+export interface Briefing extends BriefingSummary {
+  facts: string[];
+  created_epoch: number;
+}
+
+export interface BriefingAnswerItem {
+  de: string;
+  en: string;
+  lines: string[];
+  key_points: string[];
+  grounded: boolean;
+  source: 'model' | 'facts' | 'bank';
+}
+
+export interface BriefingAnswer {
+  question: { de: string; en: string };
+  intent: string | null;
+  interview_kind: string | null;
+  interview_label: string | null;
+  answers: BriefingAnswerItem[];
+  provider: string;
+  grounded: boolean;
+  facts_used: string[];
+}
+
+export interface AnswerResult {
+  answer: BriefingAnswer | null;
+  instant_ms: number;
+  first_draft_ms?: number | null;
+  total_ms?: number;
+}
+
+async function jsonOrThrow<T>(res: Response): Promise<T> {
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`);
+  return body as T;
+}
+
+const jsonInit = (method: string, data: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(data),
+});
+
+export async function fetchBriefings(): Promise<{ briefings: BriefingSummary[]; active_id: string | null }> {
+  return jsonOrThrow(await fetch('/api/briefings'));
+}
+
+export async function fetchBriefing(id: string): Promise<Briefing> {
+  return (await jsonOrThrow<{ briefing: Briefing }>(await fetch(`/api/briefings/${id}`))).briefing;
+}
+
+export async function createBriefing(kind: BriefingKind, title: string, text: string): Promise<Briefing> {
+  return (await jsonOrThrow<{ briefing: Briefing }>(await fetch('/api/briefings', jsonInit('POST', { kind, title, text }))))
+    .briefing;
+}
+
+export async function updateBriefing(
+  id: string,
+  patch: { title?: string; kind?: BriefingKind; facts?: string[] },
+): Promise<Briefing> {
+  return (await jsonOrThrow<{ briefing: Briefing }>(await fetch(`/api/briefings/${id}`, jsonInit('PUT', patch)))).briefing;
+}
+
+export async function uploadBriefingFile(id: string, file: File): Promise<Briefing> {
+  const data = new FormData();
+  data.append('file', file, file.name);
+  return (await jsonOrThrow<{ briefing: Briefing }>(await fetch(`/api/briefings/${id}/files`, { method: 'POST', body: data })))
+    .briefing;
+}
+
+export async function deleteBriefing(id: string): Promise<void> {
+  await jsonOrThrow(await fetch(`/api/briefings/${id}`, { method: 'DELETE' }));
+}
+
+export async function setActiveBriefing(id: string | null): Promise<string | null> {
+  return (await jsonOrThrow<{ active_id: string | null }>(await fetch('/api/briefings/active', jsonInit('POST', { id }))))
+    .active_id;
+}
+
+export async function suggestFactsWithModel(id: string): Promise<{ facts: string[]; provider: string }> {
+  return jsonOrThrow(await fetch(`/api/briefings/${id}/facts/model`, { method: 'POST' }));
+}
+
+export async function askBriefing(text: string, source_text: string, formality: Formality, use_model = true): Promise<AnswerResult> {
+  return jsonOrThrow(await fetch('/api/answer', jsonInit('POST', { text, source_text, formality, use_model })));
+}

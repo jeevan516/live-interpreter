@@ -137,9 +137,9 @@ def validate_https_egress_url(url: str) -> str:
 def _bucket_for_path(path: str) -> str | None:
     if path.startswith("/api/interpret/audio"):
         return "audio"
-    if path.startswith("/api/interpret/") or path in ("/api/backchannel", "/api/tts"):
+    if path.startswith("/api/interpret/") or path in ("/api/backchannel", "/api/tts", "/api/answer"):
         return "interpret"
-    if path.startswith("/api/glossary"):
+    if path.startswith("/api/glossary") or path.startswith("/api/briefings"):
         return "glossary"
     if path == "/api/extension/download":
         return "download"
